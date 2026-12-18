@@ -353,6 +353,17 @@ export function FileEditor({ tab }: { tab: EditorTab }) {
             e.preventDefault();
             e.stopPropagation();
             openSearchPanel(view);
+          } else if (key === "r") {
+            const view = viewRef.current;
+            if (!view) return;
+            e.preventDefault();
+            e.stopPropagation();
+            openSearchPanel(view);
+            window.requestAnimationFrame(() => {
+              const input = view.dom.querySelector<HTMLInputElement>(".cm-search input[name=replace]");
+              input?.focus();
+              input?.select();
+            });
           }
         }
         if (

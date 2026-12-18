@@ -28,6 +28,12 @@ pub struct SearchResult {
     pub engine: String,
 }
 
+#[derive(Serialize, Clone, Debug)]
+pub struct ReplaceResult {
+    pub replacements: usize,
+    pub files_changed: Vec<String>,
+}
+
 fn byte_col_to_char_col(line: &str, byte_start: usize) -> usize {
     let mut idx = byte_start.min(line.len());
     while idx > 0 && !line.is_char_boundary(idx) {
@@ -430,6 +436,100 @@ pub fn search_text(
     )
 }
 
+enum ReplaceMatcher {
+    Literal(String),
+    Regex(regex::Regex),
+}
+
+impl ReplaceMatcher {
+    fn build(query: &str, regex: bool, case_sensitive: bool) -> Result<Self, String> {
+        if regex {
+            let re = RegexBuilder::new(query)
+                .case_insensitive(!case_sensitive)
+                .build()
+                .map_err(|e| format!("正则表达式无效: {}", e))?;
+            return Ok(Self::Regex(re));
+        }
+        if case_sensitive {
+            return Ok(Self::Literal(query.to_string()));
+        }
+        let re = RegexBuilder::new(&regex::escape(query))
+            .case_insensitive(true)
+            .build()
+            .map_err(|e| format!("正则表达式无效: {}", e))?;
+        Ok(Self::Regex(re))
+    }
+
+    fn replace(&self, content: &str, replacement: &str) -> (String, usize) {
+        match self {
+            Self::Literal(needle) => {
+                let count = content.matches(needle.as_str()).count();
+                if count == 0 {
+                    return (content.to_string(), 0);
+                }
+                (content.replace(needle, replacement), count)
+            }
+            Self::Regex(re) => {
+                let count = re.find_iter(content).count();
+                if count == 0 {
+                    return (content.to_string(), 0);
+                }
+                (re.replace_all(content, replacement).into_owned(), count)
+            }
+        }
+    }
+}
+
+#[tauri::command]
+pub fn replace_in_text(
+    root: String,
+    query: String,
+    replacement: String,
+    regex: bool,
+    case_sensitive: bool,
+    include: Option<String>,
+    exclude: Option<String>,
+) -> Result<ReplaceResult, String> {
+    if query.is_empty() {
+        return Err("查找内容不能为空".to_string());
+    }
+    let root_path = Path::new(&root);
+    if !root_path.is_dir() {
+        return Err(format!("项目目录不存在: {}", root));
+    }
+    let matcher = ReplaceMatcher::build(&query, regex, case_sensitive)?;
+    let include_matcher = GlobMatcher::compile(&split_patterns(&include))?;
+    let exclude_matcher = GlobMatcher::compile(&split_patterns(&exclude))?;
+    let mut replacements = 0usize;
+    let mut files_changed = Vec::new();
+    for rel in collect_files(root_path) {
+        if !path_allowed(&rel, &include_matcher, &exclude_matcher) {
+            continue;
+        }
+        let abs = root_path.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+        let Ok(meta) = fs::metadata(&abs) else { continue };
+        if meta.len() > MAX_SEARCH_FILE_BYTES || meta.len() == 0 {
+            continue;
+        }
+        let Ok(bytes) = fs::read(&abs) else { continue };
+        if is_binary(&bytes) {
+            continue;
+        }
+        let Ok(content) = String::from_utf8(bytes) else { continue };
+        let (next, count) = matcher.replace(&content, &replacement);
+        if count == 0 || next == content {
+            continue;
+        }
+        fs::write(&abs, next.as_bytes()).map_err(|e| format!("写入失败（{}）: {}", rel, e))?;
+        replacements += count;
+        files_changed.push(rel);
+    }
+    Ok(ReplaceResult {
+        replacements,
+        files_changed,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -468,5 +568,52 @@ mod tests {
         assert!(path_allowed("src/a.ts", &inc, &exc));
         assert!(!path_allowed("src/a.test.ts", &inc, &exc));
         assert!(!path_allowed("lib/a.ts", &inc, &exc));
+    }
+
+    #[test]
+    fn replace_literal_and_regex() {
+        let literal = ReplaceMatcher::build("foo", false, true).unwrap();
+        let (out, count) = literal.replace("foo Foo foo", "bar");
+        assert_eq!(count, 2);
+        assert_eq!(out, "bar Foo bar");
+
+        let ci = ReplaceMatcher::build("foo", false, false).unwrap();
+        let (out, count) = ci.replace("foo Foo", "bar");
+        assert_eq!(count, 2);
+        assert_eq!(out, "bar bar");
+
+        let re = ReplaceMatcher::build(r"(\w+)-(\d+)", true, true).unwrap();
+        let (out, count) = re.replace("a-1 b-22", "$2:$1");
+        assert_eq!(count, 2);
+        assert_eq!(out, "1:a 22:b");
+    }
+
+    #[test]
+    fn replace_in_text_preserves_crlf_and_skips_ignored_dirs() {
+        let dir = std::env::temp_dir().join(format!("balsa-replace-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::create_dir_all(dir.join("node_modules")).unwrap();
+        fs::write(dir.join("src/a.ts"), "const foo = 1;\r\nlet foo = 2;\r\n").unwrap();
+        fs::write(dir.join("node_modules/b.ts"), "foo\n").unwrap();
+
+        let res = replace_in_text(
+            dir.to_string_lossy().to_string(),
+            "foo".to_string(),
+            "bar".to_string(),
+            false,
+            true,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(res.replacements, 2);
+        assert_eq!(res.files_changed, vec!["src/a.ts".to_string()]);
+        assert_eq!(
+            fs::read_to_string(dir.join("src/a.ts")).unwrap(),
+            "const bar = 1;\r\nlet bar = 2;\r\n"
+        );
+        assert_eq!(fs::read_to_string(dir.join("node_modules/b.ts")).unwrap(), "foo\n");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

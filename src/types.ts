@@ -30,6 +30,16 @@ export interface SearchResult {
   engine: string;
 }
 
+export interface ReplaceResult {
+  replacements: number;
+  files_changed: string[];
+}
+
+export interface SearchPopupState {
+  open: boolean;
+  replace: boolean;
+}
+
 export interface GitFile {
   path: string;
   orig_path: string | null;

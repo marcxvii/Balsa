@@ -10,7 +10,9 @@ import {
   GitBranch,
   GitCommitVertical,
   Loader2,
+  Plus,
   Settings,
+  Star,
   Terminal,
   Upload,
   X,
@@ -26,10 +28,10 @@ import {
   openPushDialog,
 } from "../lib/gitActions";
 import { closeProject, openProject } from "../lib/projectActions";
-import { useApp } from "../lib/store";
+import { normalizeFavoritePath, useApp } from "../lib/store";
 import { BranchMenu } from "./BranchMenu";
 import { ThemeMenu } from "./ThemeMenu";
-import { pickProjectFolder } from "./Welcome";
+import { pickFavoriteFolder, pickProjectFolder } from "./Welcome";
 
 const isWindows = typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent);
 
@@ -51,7 +53,10 @@ function OperationBadge({ operation }: { operation: string | null }) {
 export function TopBar() {
   const projectRoot = useApp((s) => s.projectRoot);
   const projectName = useApp((s) => s.projectName);
-  const recent = useApp((s) => s.recentProjects);
+  const favorites = useApp((s) => s.favoriteProjects);
+  const addFavorite = useApp((s) => s.addFavorite);
+  const removeFavorite = useApp((s) => s.removeFavorite);
+  const toast = useApp((s) => s.toast);
   const gitStatus = useApp((s) => s.gitStatus);
   const gitBusy = useApp((s) => s.gitBusy);
   const branchMenuOpen = useApp((s) => s.branchMenuOpen);
@@ -121,16 +126,35 @@ export function TopBar() {
               className="fade-in absolute left-0 top-full z-40 mt-1 w-[330px] rounded-lg border border-border bg-elev py-1"
               style={{ boxShadow: "var(--shadow)" }}
             >
-              <div className="px-3 pb-1 pt-1.5 text-[11px] font-medium text-muted">打开项目</div>
-              {recent.length > 0 && (
-                <>
-                  {recent.slice(0, 8).map((p) => (
+              <div className="flex items-center justify-between px-3 pb-1 pt-1.5">
+                <span className="text-[11px] font-medium text-muted">常用项目</span>
+                <button
+                  className="flex items-center gap-0.5 rounded px-1 py-0.5 text-[11px] text-secondary hover:bg-hover hover:text-primary"
+                  title="添加常用项目"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    void pickFavoriteFolder();
+                  }}
+                >
+                  <Plus size={11} />
+                  添加
+                </button>
+              </div>
+              {favorites.length === 0 ? (
+                <div className="px-3 pb-1.5 text-[11.5px] text-muted">还没有常用项目</div>
+              ) : (
+                favorites.map((p) => (
+                  <div
+                    key={p}
+                    className={`group flex items-center gap-1 px-1.5 ${
+                      normalizeFavoritePath(p) === normalizeFavoritePath(projectRoot ?? "")
+                        ? "text-accent"
+                        : "text-primary"
+                    } hover:bg-hover`}
+                    title={p}
+                  >
                     <button
-                      key={p}
-                      className={`flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-hover ${
-                        p === projectRoot ? "text-accent" : "text-primary"
-                      }`}
-                      title={p}
+                      className="flex min-w-0 flex-1 items-center gap-2 px-1.5 py-1.5 text-left"
                       onClick={() => {
                         setMenuOpen(false);
                         if (p !== projectRoot) void openProject(p);
@@ -144,10 +168,33 @@ export function TopBar() {
                         <span className="block truncate font-mono text-[10.5px] text-muted">{p}</span>
                       </span>
                     </button>
-                  ))}
-                  <div className="my-1 border-t border-border" />
-                </>
+                    <button
+                      className="icon-btn h-6 w-6 shrink-0 opacity-0 group-hover:opacity-100"
+                      title="从常用项目移除"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        removeFavorite(p);
+                      }}
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+                ))
               )}
+              {projectRoot &&
+                !favorites.some((p) => normalizeFavoritePath(p) === normalizeFavoritePath(projectRoot)) && (
+                  <button
+                    className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[12px] text-secondary hover:bg-hover hover:text-primary"
+                    onClick={() => {
+                      addFavorite(projectRoot);
+                      toast(`已添加到常用项目: ${projectName}`, "success");
+                    }}
+                  >
+                    <Star size={13} />
+                    将当前项目添加到常用项目
+                  </button>
+                )}
+              <div className="my-1 border-t border-border" />
               <button
                 className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[12.5px] text-primary hover:bg-hover"
                 onClick={() => {

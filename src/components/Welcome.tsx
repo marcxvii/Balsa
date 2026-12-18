@@ -1,8 +1,9 @@
 import { useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { Clock, FolderGit2, FolderOpen, X } from "lucide-react";
+import { Clock, FolderGit2, FolderOpen, Plus, Star, X } from "lucide-react";
+import { basename } from "../lib/fileActions";
 import { openProject } from "../lib/projectActions";
-import { useApp } from "../lib/store";
+import { normalizeFavoritePath, useApp } from "../lib/store";
 import { ThemeMenu } from "./ThemeMenu";
 
 export async function pickProjectFolder(): Promise<void> {
@@ -16,9 +17,68 @@ export async function pickProjectFolder(): Promise<void> {
   }
 }
 
+export async function pickFavoriteFolder(): Promise<void> {
+  try {
+    const selected = await open({ directory: true, multiple: false, title: "选择要添加到常用项目的文件夹" });
+    if (typeof selected === "string" && selected) {
+      const root = normalizeFavoritePath(selected);
+      const state = useApp.getState();
+      state.addFavorite(root);
+      state.toast(`已添加到常用项目: ${basename(root)}`, "success");
+    }
+  } catch (e) {
+    useApp.getState().toast(`打开目录选择器失败: ${e}`, "error");
+  }
+}
+
+function ProjectRow({
+  path,
+  busy,
+  removeTitle,
+  onOpen,
+  onRemove,
+}: {
+  path: string;
+  busy: boolean;
+  removeTitle: string;
+  onOpen: () => void;
+  onRemove: () => void;
+}) {
+  return (
+    <div className="group flex items-center gap-3 px-3.5 py-2.5 hover:bg-hover">
+      <button
+        className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+        onClick={onOpen}
+        disabled={busy}
+        title={path}
+      >
+        <FolderGit2 size={16} className="shrink-0 text-accent" />
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-[13px] font-medium text-primary">
+            {basename(path) || path}
+          </span>
+          <span className="block truncate font-mono text-[11px] text-muted">{path}</span>
+        </span>
+      </button>
+      <button
+        className="icon-btn h-6 w-6 opacity-0 group-hover:opacity-100"
+        title={removeTitle}
+        onClick={(e) => {
+          e.stopPropagation();
+          onRemove();
+        }}
+      >
+        <X size={13} />
+      </button>
+    </div>
+  );
+}
+
 export function Welcome() {
   const recent = useApp((s) => s.recentProjects);
   const removeRecent = useApp((s) => s.removeRecent);
+  const favorites = useApp((s) => s.favoriteProjects);
+  const removeFavorite = useApp((s) => s.removeFavorite);
   const [pathInput, setPathInput] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -82,6 +142,42 @@ export function Welcome() {
         </form>
 
         <div className="mt-9">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-1.5 text-[12px] font-medium uppercase tracking-wider text-muted">
+              <Star size={13} />
+              常用项目
+            </div>
+            <button
+              className="btn btn-ghost btn-sm h-6 px-2 text-[11.5px] text-secondary"
+              onClick={() => void pickFavoriteFolder()}
+              disabled={busy}
+            >
+              <Plus size={12} />
+              添加常用项目
+            </button>
+          </div>
+          {favorites.length === 0 ? (
+            <div className="mt-3 rounded-xl border border-dashed border-border px-4 py-6 text-center text-[12.5px] text-muted">
+              还没有常用项目。点击「添加常用项目」收藏常用文件夹，之后可从欢迎页、项目菜单和任务栏右键菜单快速打开。
+            </div>
+          ) : (
+            <div className="mt-3 overflow-hidden rounded-xl border border-border bg-panel">
+              {favorites.map((p, idx) => (
+                <div key={p} className={idx > 0 ? "border-t border-border" : ""}>
+                  <ProjectRow
+                    path={p}
+                    busy={busy}
+                    removeTitle="从常用项目移除"
+                    onOpen={() => void openPath(p)}
+                    onRemove={() => removeFavorite(p)}
+                  />
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="mt-9">
           <div className="flex items-center gap-1.5 text-[12px] font-medium uppercase tracking-wider text-muted">
             <Clock size={13} />
             最近打开
@@ -93,36 +189,14 @@ export function Welcome() {
           ) : (
             <div className="mt-3 overflow-hidden rounded-xl border border-border bg-panel">
               {recent.map((p, idx) => (
-                <div
-                  key={p}
-                  className={`group flex items-center gap-3 px-3.5 py-2.5 ${
-                    idx > 0 ? "border-t border-border" : ""
-                  } hover:bg-hover`}
-                >
-                  <button
-                    className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
-                    onClick={() => void openPath(p)}
-                    disabled={busy}
-                    title={p}
-                  >
-                    <FolderGit2 size={16} className="shrink-0 text-accent" />
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-[13px] font-medium text-primary">
-                        {p.replace(/\\/g, "/").split("/").pop() || p}
-                      </span>
-                      <span className="block truncate font-mono text-[11px] text-muted">{p}</span>
-                    </span>
-                  </button>
-                  <button
-                    className="icon-btn h-6 w-6 opacity-0 group-hover:opacity-100"
-                    title="从最近列表移除"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      removeRecent(p);
-                    }}
-                  >
-                    <X size={13} />
-                  </button>
+                <div key={p} className={idx > 0 ? "border-t border-border" : ""}>
+                  <ProjectRow
+                    path={p}
+                    busy={busy}
+                    removeTitle="从最近列表移除"
+                    onOpen={() => void openPath(p)}
+                    onRemove={() => removeRecent(p)}
+                  />
                 </div>
               ))}
             </div>

@@ -5,6 +5,7 @@ import { ConfirmDialog } from "./components/ConfirmDialog";
 import { ConflictDialog } from "./components/ConflictDialog";
 import { DragHandle } from "./components/DragHandle";
 import { EditorArea } from "./components/EditorArea";
+import { GlobalSearchDialog } from "./components/GlobalSearchDialog";
 import { PushDialog } from "./components/PushDialog";
 import { QuickOpen } from "./components/QuickOpen";
 import { SettingsDialog } from "./components/SettingsDialog";
@@ -16,7 +17,7 @@ import { Welcome } from "./components/Welcome";
 import { closeTab, ensureFileList, saveTab } from "./lib/fileActions";
 import { doPull, openBranchMenu, openCommitPanel, openPushDialog } from "./lib/gitActions";
 import { initLaunchHandling } from "./lib/launchActions";
-import { getState, useApp } from "./lib/store";
+import { getState, refreshJumpList, useApp } from "./lib/store";
 import { terminalManager } from "./lib/terminals";
 
 function ProjectLayout() {
@@ -77,6 +78,7 @@ export default function App() {
       if (disposed) fn();
       else unlisten = fn;
     });
+    refreshJumpList();
     return () => {
       disposed = true;
       unlisten?.();
@@ -98,6 +100,28 @@ export default function App() {
         if (!s.projectRoot) return;
         s.patch({ quickOpen: !s.quickOpen });
         if (!s.quickOpen) void ensureFileList();
+        return;
+      }
+      if (mod && e.shiftKey && !e.altKey && key === "n") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!s.projectRoot) return;
+        s.patch({ quickOpen: !s.quickOpen });
+        if (!s.quickOpen) void ensureFileList();
+        return;
+      }
+      if (mod && e.shiftKey && !e.altKey && key === "f") {
+        if (!s.projectRoot) return;
+        e.preventDefault();
+        e.stopPropagation();
+        s.patch({ searchPopup: { open: true, replace: false } });
+        return;
+      }
+      if (mod && e.shiftKey && !e.altKey && key === "r") {
+        if (!s.projectRoot) return;
+        e.preventDefault();
+        e.stopPropagation();
+        s.patch({ searchPopup: { open: true, replace: true } });
         return;
       }
       if (mod && !e.shiftKey && !e.altKey && key === "k" && !inTerminal) {
@@ -222,6 +246,7 @@ export default function App() {
     <>
       {projectRoot ? <ProjectLayout /> : <Welcome />}
       <QuickOpen />
+      <GlobalSearchDialog />
       <ConflictDialog />
       <PushDialog />
       <ConfirmDialog />

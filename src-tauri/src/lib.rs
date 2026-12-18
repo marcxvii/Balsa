@@ -2,11 +2,13 @@ mod fs_ops;
 mod git;
 #[cfg(test)]
 mod git_tests;
+mod jumplist;
 mod launcher;
 mod pty;
 mod scripts;
 mod search;
 mod state;
+mod system;
 mod tsc;
 mod util;
 mod watcher;
@@ -33,6 +35,7 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
+            jumplist::set_app_user_model_id();
             let initial = launcher::parse_launch_args(std::env::args().skip(1));
             if !initial.is_empty() {
                 if let Ok(mut queue) = app.state::<AppState>().launch_queue.lock() {
@@ -71,6 +74,7 @@ pub fn run() {
             fs_ops::delete_path,
             fs_ops::list_files,
             search::search_text,
+            search::replace_in_text,
             watcher::watch_project,
             watcher::unwatch_project,
             scripts::scan_packages,
@@ -99,6 +103,8 @@ pub fn run() {
             tsc::tsc_check,
             tsc::tsc_cancel,
             webstorm::open_in_webstorm,
+            system::open_external_url,
+            jumplist::sync_jump_list,
             launcher::take_launch_targets,
         ])
         .build(tauri::generate_context!())

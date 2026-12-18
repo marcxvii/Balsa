@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { api } from "./api";
 import type {
   CommitDetail,
   CommitFile,
@@ -10,6 +11,7 @@ import type {
   GitStatus,
   PackageInfo,
   SearchResult,
+  SearchPopupState,
   ShellInfo,
   TsCheckResult,
 } from "../types";
@@ -164,6 +166,20 @@ const savedSettings = loadJson("balsa.settings", {
   wordWrap: false,
 });
 const savedRecent = loadJson<string[]>("balsa.recent", []);
+const savedFavorites = loadJson<string[]>("balsa.favorites", []);
+function syncJumpList(projects: string[]) {
+  if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return;
+  void api.syncJumpList(projects).catch((e) => console.warn("同步任务栏跳转列表失败", e));
+}
+export function normalizeFavoritePath(raw: string): string {
+  const trimmed = raw.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+  if (!trimmed) return "";
+  return /^[A-Za-z]:$/.test(trimmed) ? `${trimmed}/` : trimmed;
+}
+
+export function refreshJumpList() {
+  syncJumpList(getState().favoriteProjects);
+}
 const savedShell = (() => {
   try {
     return localStorage.getItem("balsa.shell") || null;
@@ -210,6 +226,7 @@ export interface AppState {
   projectRoot: string | null;
   projectName: string;
   recentProjects: string[];
+  favoriteProjects: string[];
 
   // layout / ui
   theme: Theme;
@@ -236,6 +253,7 @@ export interface AppState {
 
   // quick open
   quickOpen: boolean;
+  searchPopup: SearchPopupState;
 
   // search
   searchQuery: string;
@@ -310,6 +328,10 @@ export interface AppState {
   addRecent: (root: string) => void;
   removeRecent: (root: string) => void;
 
+  // favorites
+  addFavorite: (root: string) => void;
+  removeFavorite: (root: string) => void;
+
   // tabs
   addTab: (tab: EditorTab) => void;
   activateTab: (id: string) => void;
@@ -344,6 +366,7 @@ export const useApp = create<AppState>((set, get) => ({
   projectRoot: null,
   projectName: "",
   recentProjects: Array.isArray(savedRecent) ? savedRecent : [],
+  favoriteProjects: Array.isArray(savedFavorites) ? savedFavorites : [],
 
   theme: loadTheme(),
   sidebarView: "files",
@@ -366,6 +389,7 @@ export const useApp = create<AppState>((set, get) => ({
   cursor: { line: 1, column: 1 },
 
   quickOpen: false,
+  searchPopup: { open: false, replace: false },
 
   searchQuery: "",
   searchRegex: false,
@@ -445,6 +469,23 @@ export const useApp = create<AppState>((set, get) => ({
     const list = get().recentProjects.filter((p) => p !== root);
     saveJson("balsa.recent", list);
     set({ recentProjects: list });
+  },
+
+  addFavorite: (raw) => {
+    const root = normalizeFavoritePath(raw);
+    if (!root) return;
+    const list = [root, ...get().favoriteProjects.filter((p) => p !== root)];
+    saveJson("balsa.favorites", list);
+    set({ favoriteProjects: list });
+    syncJumpList(list);
+  },
+
+  removeFavorite: (raw) => {
+    const root = normalizeFavoritePath(raw);
+    const list = get().favoriteProjects.filter((p) => normalizeFavoritePath(p) !== root);
+    saveJson("balsa.favorites", list);
+    set({ favoriteProjects: list });
+    syncJumpList(list);
   },
 
   addTab: (tab) => set((s) => ({ tabs: [...s.tabs, tab], activeTabId: tab.id })),

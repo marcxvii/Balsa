@@ -3,13 +3,17 @@ import { Minus, Plus, X } from "lucide-react";
 import { THEMES, useApp } from "../lib/store";
 
 const SHORTCUTS: [string, string][] = [
-  ["Ctrl+P", "快速打开文件"],
+  ["Ctrl+P / Ctrl+Shift+N", "快速打开文件"],
+  ["Ctrl+Shift+F / Ctrl+Shift+R", "全局搜索 / 全局搜索并替换弹窗"],
   ["Ctrl+B", "显示 / 隐藏侧栏"],
   ["Alt+1…4", "切换侧栏标签（文件 / Git / 搜索 / 脚本）"],
   ["Ctrl+J", "显示 / 隐藏底部面板"],
   ["Ctrl+W", "关闭当前标签"],
   ["Ctrl+= / Ctrl+- / Ctrl+0", "调整 / 重置编辑器字号"],
-  ["Ctrl+F / Ctrl+G", "编辑器内查找替换 / 跳转行号"],
+  ["Ctrl+F / Ctrl+R / Ctrl+G", "编辑器内查找 / 替换 / 跳转行号"],
+  ["Ctrl+D / Ctrl+Y / Ctrl+/", "编辑器内复制行 / 删除行 / 切换行注释"],
+  ["Ctrl+Shift+/", "编辑器内切换块注释"],
+  ["Alt+Shift+↑ / ↓", "编辑器内上移 / 下移当前行"],
   ["Ctrl+E / Ctrl+S", "切换只读与编辑模式 / 保存当前文件"],
   ["Alt+Z", "切换编辑器自动换行"],
   ["Ctrl+K / Ctrl+Shift+K / Ctrl+T", "提交 / 推送 / 拉取"],

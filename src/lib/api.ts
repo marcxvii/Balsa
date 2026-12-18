@@ -12,6 +12,7 @@ import type {
   PackageInfo,
   PtyInfo,
   ReadFileResult,
+  ReplaceResult,
   SearchResult,
   ShellInfo,
   TsCheckResult,
@@ -36,6 +37,24 @@ export const api = {
     include: string | null = null,
     exclude: string | null = null,
   ) => invoke<SearchResult>("search_text", { root, query, regex, caseSensitive, include, exclude }),
+  replaceInText: (
+    root: string,
+    query: string,
+    replacement: string,
+    regex: boolean,
+    caseSensitive: boolean,
+    include: string | null = null,
+    exclude: string | null = null,
+  ) =>
+    invoke<ReplaceResult>("replace_in_text", {
+      root,
+      query,
+      replacement,
+      regex,
+      caseSensitive,
+      include,
+      exclude,
+    }),
   watchProject: (root: string) => invoke<void>("watch_project", { root }),
   unwatchProject: () => invoke<void>("unwatch_project"),
 
@@ -87,6 +106,10 @@ export const api = {
 
   openInWebstorm: (root: string) =>
     invoke<{ opened: boolean; method: string | null; message: string }>("open_in_webstorm", { root }),
+
+  openExternalUrl: (url: string) => invoke<void>("open_external_url", { url }),
+
+  syncJumpList: (projects: string[]) => invoke<void>("sync_jump_list", { projects }),
 
   takeLaunchTargets: () => invoke<LaunchTarget[]>("take_launch_targets"),
 

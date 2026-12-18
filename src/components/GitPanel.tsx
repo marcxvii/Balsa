@@ -254,7 +254,7 @@ export function GitPanel() {
         className={`group flex cursor-pointer items-center gap-1.5 rounded-[3px] py-[3px] pr-2 ${
           focused ? "bg-active" : "hover:bg-hover"
         }`}
-        style={{ paddingLeft: 8 + depth * 12 }}
+        style={{ paddingLeft: 8 + depth * 14 }}
         onClick={() => {
           setFocusedPath(f.path);
           void openWorkingDiff(f);
@@ -266,6 +266,7 @@ export function GitPanel() {
         }}
         title={`${f.path}\n点击查看仓库差异`}
       >
+        <span className="h-4 w-4 shrink-0" aria-hidden />
         <TriCheckbox
           checked={selected}
           onChange={() => toggleGitUnselected(f.path)}
@@ -301,8 +302,8 @@ export function GitPanel() {
     return (
       <div key={ck}>
         <div
-          className="flex items-center gap-1 rounded-[3px] py-[3px] pr-2 hover:bg-hover"
-          style={{ paddingLeft: 6 + depth * 12 }}
+          className="flex items-center gap-1.5 rounded-[3px] py-[3px] pr-2 hover:bg-hover"
+          style={{ paddingLeft: 8 + depth * 14 }}
         >
           <button
             className="flex h-4 w-4 shrink-0 items-center justify-center text-muted"

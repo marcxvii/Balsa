@@ -1,9 +1,10 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
-import { Terminal, type ITheme } from "@xterm/xterm";
+import { Terminal, type ILink, type ITheme } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import type { PackageInfo, PtyInfo } from "../types";
+import { api } from "./api";
 import { getState, type TerminalTabMeta, type Theme } from "./store";
 
 const FRAME_DATA = 0;
@@ -86,6 +87,64 @@ const TERMINAL_THEMES: Record<Theme, ITheme> = {
 
 function terminalTheme(theme: Theme): ITheme {
   return TERMINAL_THEMES[theme];
+}
+
+const URL_PATTERN = /https?:\/\/[^\s<>"'`\u0000-\u001f]+/gi;
+
+function trimUrlTail(raw: string): string {
+  let url = raw.replace(/[.,;:!?'"`]+$/, "");
+  for (;;) {
+    const last = url[url.length - 1];
+    if (last !== ")" && last !== "]" && last !== "}") break;
+    const open = last === ")" ? "(" : last === "]" ? "[" : "{";
+    const opens = url.split(open).length - 1;
+    const closes = url.split(last).length - 1;
+    if (closes <= opens) break;
+    url = url.slice(0, -1).replace(/[.,;:!?'"`]+$/, "");
+  }
+  return url;
+}
+
+function openExternalUrl(url: string): void {
+  if (!/^https?:\/\//i.test(url)) return;
+  void api.openExternalUrl(url).catch((e) => {
+    getState().toast(`无法打开链接: ${String(e)}`, "error");
+  });
+}
+
+function attachUrlLinks(term: Terminal): void {
+  term.registerLinkProvider({
+    provideLinks(bufferLineNumber, callback) {
+      const line = term.buffer.active.getLine(bufferLineNumber - 1);
+      if (!line || line.isWrapped) {
+        callback(undefined);
+        return;
+      }
+      const text = line.translateToString(true);
+      const links: ILink[] = [];
+      URL_PATTERN.lastIndex = 0;
+      let match: RegExpExecArray | null;
+      while ((match = URL_PATTERN.exec(text)) !== null) {
+        const url = trimUrlTail(match[0]);
+        if (!url || url.length <= "https://".length) continue;
+        const start = match.index;
+        links.push({
+          text: url,
+          range: {
+            start: { x: start + 1, y: bufferLineNumber },
+            end: { x: start + url.length, y: bufferLineNumber },
+          },
+          decorations: { pointerCursor: true, underline: true },
+          activate(event) {
+            if (event.button !== 0) return;
+            event.preventDefault();
+            openExternalUrl(url);
+          },
+        });
+      }
+      callback(links.length ? links : undefined);
+    },
+  });
 }
 
 function quoteArg(value: string): string {
@@ -273,7 +332,15 @@ class TerminalManager {
       convertEol: false,
       drawBoldTextInBrightColors: true,
       scrollOnUserInput: true,
+      linkHandler: {
+        activate(event, text) {
+          if (event.button !== 0) return;
+          event.preventDefault();
+          openExternalUrl(text.trim());
+        },
+      },
     });
+    attachUrlLinks(term);
     const fit = new FitAddon();
     term.loadAddon(fit);
     const search = new SearchAddon();

@@ -1,5 +1,16 @@
 import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
-import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
+import {
+  defaultKeymap,
+  copyLineDown,
+  deleteLine,
+  history,
+  historyKeymap,
+  indentWithTab,
+  moveLineDown,
+  moveLineUp,
+  toggleBlockComment,
+  toggleComment,
+} from "@codemirror/commands";
 import { css } from "@codemirror/lang-css";
 import { html } from "@codemirror/lang-html";
 import { javascript } from "@codemirror/lang-javascript";
@@ -50,6 +61,7 @@ import {
   keymap,
   lineNumbers,
   rectangularSelection,
+  type Command,
   type DecorationSet,
   type KeyBinding,
 } from "@codemirror/view";
@@ -349,13 +361,25 @@ const zhPhrases: Record<string, string> = {
   "replaced $ matches": "已替换 $ 处匹配项",
 };
 
+const editableOnly =
+  (cmd: Command): Command =>
+  (view) =>
+    !view.state.readOnly && cmd(view);
+
 // Mod-g is reserved for the editor's go-to-line dialog, so searchKeymap is inlined without its Mod-g binding.
+// Editing bindings follow WebStorm conventions (Ctrl+D duplicate line, Ctrl+Y delete line, Ctrl+/ comment).
 const fileSearchKeymap: readonly KeyBinding[] = [
   { key: "Mod-f", run: openSearchPanel, scope: "editor search-panel" },
   { key: "F3", run: findNext, shift: findPrevious, scope: "editor search-panel", preventDefault: true },
   { key: "Escape", run: closeSearchPanel, scope: "editor search-panel" },
   { key: "Mod-Shift-l", run: selectSelectionMatches },
-  { key: "Mod-d", run: selectNextOccurrence, preventDefault: true },
+  { key: "Mod-d", run: editableOnly(copyLineDown), preventDefault: true },
+  { key: "Alt-j", run: selectNextOccurrence, preventDefault: true },
+  { key: "Mod-y", run: editableOnly(deleteLine), preventDefault: true },
+  { key: "Mod-/", run: editableOnly(toggleComment), preventDefault: true },
+  { key: "Mod-Shift-/", run: editableOnly(toggleBlockComment), preventDefault: true },
+  { key: "Alt-Shift-ArrowUp", run: editableOnly(moveLineUp), preventDefault: true },
+  { key: "Alt-Shift-ArrowDown", run: editableOnly(moveLineDown), preventDefault: true },
 ];
 
 const LARGE_FILE_LIMIT = 2 * 1024 * 1024;

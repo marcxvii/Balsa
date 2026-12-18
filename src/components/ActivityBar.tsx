@@ -13,7 +13,6 @@ const ITEMS: Item[] = [
   { view: "files", label: "项目", shortcut: "Alt+1", icon: FolderTree },
   { view: "git", label: "提交", shortcut: "Alt+2", icon: GitCommitVertical },
   { view: "search", label: "全局搜索", shortcut: "Alt+3", icon: Search },
-  { view: "scripts", label: "脚本运行", shortcut: "Alt+4", icon: Play },
 ];
 
 export function ActivityBar() {
@@ -82,14 +81,14 @@ export function ActivityBar() {
 
       <button
         className={`relative mt-auto flex h-[34px] w-[34px] items-center justify-center rounded-md transition-colors ${
-          bottomVisible && bottomTab === "log"
+          !sidebarHidden && sidebarView === "scripts"
             ? "bg-accent-bg text-accent"
             : "text-muted hover:bg-hover hover:text-primary"
         }`}
-        title="Git 日志（底部工具窗口）"
-        onClick={toggleLog}
+        title="脚本运行 (Alt+4)"
+        onClick={() => openSidebarView("scripts")}
       >
-        <History size={18} strokeWidth={1.8} />
+        <Play size={18} strokeWidth={1.8} />
       </button>
 
       <button
@@ -102,6 +101,18 @@ export function ActivityBar() {
         onClick={toggleTerminal}
       >
         <Terminal size={18} strokeWidth={1.8} />
+      </button>
+
+      <button
+        className={`relative flex h-[34px] w-[34px] items-center justify-center rounded-md transition-colors ${
+          bottomVisible && bottomTab === "log"
+            ? "bg-accent-bg text-accent"
+            : "text-muted hover:bg-hover hover:text-primary"
+        }`}
+        title="Git 日志（底部工具窗口）"
+        onClick={toggleLog}
+      >
+        <History size={18} strokeWidth={1.8} />
       </button>
     </nav>
   );
