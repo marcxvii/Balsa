@@ -23,8 +23,9 @@ use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
 static PROJECT_WINDOW_SEQ: AtomicU64 = AtomicU64::new(1);
 
+// Webview creation deadlocks on Windows in synchronous commands; keep this async.
 #[tauri::command]
-fn open_project_window(
+async fn open_project_window(
     root: String,
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
