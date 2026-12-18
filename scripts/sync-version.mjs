@@ -55,7 +55,7 @@ function updateCargoToml(file, version, check) {
 
 function updateCargoLock(file, version, check) {
   const before = read(file);
-  const re = /(name = "balsa"\nversion = ")([^"]*)(")/;
+  const re = /(name = "balsa"\r?\nversion = ")([^"]*)(")/;
   const match = before.match(re);
   if (!match) throw new Error(`${file}: 无法解析 balsa 包版本`);
   if (match[2] !== version) check(match[2]);
