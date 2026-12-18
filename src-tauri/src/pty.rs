@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command as StdCommand, Stdio};
@@ -160,8 +161,10 @@ pub fn detect_shells() -> Vec<ShellInfo> {
 }
 
 #[tauri::command]
-pub fn pty_list_shells() -> Vec<ShellInfo> {
-    detect_shells()
+pub async fn pty_list_shells() -> Vec<ShellInfo> {
+    tokio::task::spawn_blocking(detect_shells)
+        .await
+        .unwrap_or_default()
 }
 
 fn send_frame(channel: &Channel<InvokeResponseBody>, tag: u8, payload: &[u8]) {
@@ -173,7 +176,7 @@ fn send_frame(channel: &Channel<InvokeResponseBody>, tag: u8, payload: &[u8]) {
 
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
-pub fn pty_create(
+pub async fn pty_create(
     id: String,
     cwd: String,
     cols: u16,
@@ -181,6 +184,23 @@ pub fn pty_create(
     shell: Option<String>,
     on_event: Channel<InvokeResponseBody>,
     state: State<'_, AppState>,
+) -> Result<PtyInfo, String> {
+    let pty = state.pty.clone();
+    tokio::task::spawn_blocking(move || {
+        pty_create_impl(id, cwd, cols, rows, shell, on_event, pty)
+    })
+    .await
+    .map_err(|e| format!("pty_create 任务失败: {}", e))?
+}
+
+fn pty_create_impl(
+    id: String,
+    cwd: String,
+    cols: u16,
+    rows: u16,
+    shell: Option<String>,
+    on_event: Channel<InvokeResponseBody>,
+    pty: Arc<Mutex<HashMap<String, PtySession>>>,
 ) -> Result<PtyInfo, String> {
     let shells = detect_shells();
     let chosen: Option<(ShellInfo, String)> = match shell.as_deref() {
@@ -269,7 +289,7 @@ pub fn pty_create(
     };
 
     {
-        let mut map = state.pty.lock().map_err(|_| "终端会话状态异常".to_string())?;
+        let mut map = pty.lock().map_err(|_| "终端会话状态异常".to_string())?;
         if let Some(old) = map.remove(&id) {
             kill_session(old);
         }
@@ -435,15 +455,20 @@ fn kill_session(session: PtySession) {
 }
 
 #[tauri::command]
-pub fn pty_kill(id: String, state: State<'_, AppState>) -> Result<(), String> {
-    let session = {
-        let mut map = state.pty.lock().map_err(|_| "终端会话状态异常".to_string())?;
-        map.remove(&id)
-    };
-    if let Some(session) = session {
-        kill_session(session);
-    }
-    Ok(())
+pub async fn pty_kill(id: String, state: State<'_, AppState>) -> Result<(), String> {
+    let pty = state.pty.clone();
+    tokio::task::spawn_blocking(move || {
+        let session = {
+            let mut map = pty.lock().map_err(|_| "终端会话状态异常".to_string())?;
+            map.remove(&id)
+        };
+        if let Some(session) = session {
+            kill_session(session);
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("pty_kill 任务失败: {}", e))?
 }
 
 pub fn kill_all(state: &AppState) {

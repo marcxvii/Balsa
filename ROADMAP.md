@@ -65,7 +65,7 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 目标：对照 `VISION.md` 第 3 节消除现存主线程阻塞、外部变更失效 bug、内存无上限、终端无背压与 Git 并发/强推隐患。每阶段完成后必须通过 `npm run typecheck`、`npm run build`、`cargo test --manifest-path src-tauri/Cargo.toml` 并停下等待验收。
 
-- [ ] **M1 · 外部协作修复 + Rust 异步防阻塞**：
+- [x] **M1 · 外部协作修复 + Rust 异步防阻塞**：
   - 修复 `src-tauri/src/watcher.rs` 发送相对路径而 `src/lib/projectActions.ts` 用 `toRel(root, abs)` 按绝对路径过滤导致外部文件热刷新/文件树/tsc 触发失效的 bug
   - `watcher.rs` 的 `is_noise` 复用 `util::IGNORED_DIRS`，过滤 `dist`/`build`/`.next`/`.umi`/`target`/`coverage`/`.turbo`/`.cache` 等构建产物目录
   - 将同步阻塞的 Tauri 命令改为 `async` + `tokio::task::spawn_blocking`：`fs_ops.rs`（`list_dir`、`read_file`、`write_file`、`create_file`、`create_dir`、`rename_path`、`delete_path`、`list_files`）、`search.rs`（`search_text`、`replace_in_text`）、`scripts.rs`（`scan_packages`）、`pty.rs`（`pty_list_shells`、`pty_create`、`pty_kill`），以及 `tsc.rs` 内 `detect_umi`/`find_tsc`/`kill_pid_tree` 的同步阻塞调用

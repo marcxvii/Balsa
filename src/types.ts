@@ -10,6 +10,7 @@ export interface ReadFileResult {
   mtime: number;
   eol: string;
   size: number;
+  bom: boolean;
 }
 
 export interface WriteFileResult {
@@ -28,6 +29,7 @@ export interface SearchResult {
   matches: SearchMatch[];
   truncated: boolean;
   engine: string;
+  cancelled: boolean;
 }
 
 export interface ReplaceResult {

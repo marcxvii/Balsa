@@ -74,6 +74,10 @@ export function SearchPanel() {
           exclude.trim() || null,
         );
         if (seq !== seqRef.current || getState().projectRoot !== root) return;
+        if (res.cancelled) {
+          patch({ searchLoading: false });
+          return;
+        }
         patch({ searchResult: res, searchLoading: false });
       } catch (e) {
         if (seq !== seqRef.current || getState().projectRoot !== root) return;

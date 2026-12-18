@@ -295,6 +295,8 @@ export function FileEditor({ tab }: { tab: EditorTab }) {
         externalChange: false,
         externalContent: null,
         externalEol: null,
+        externalBom: null,
+        externalMtime: null,
       });
     } else {
       getState().patchTab(tabId, { editMode: false });
@@ -393,9 +395,16 @@ export function FileEditor({ tab }: { tab: EditorTab }) {
             载入磁盘版本
           </button>
           <button
+            className="btn btn-xs btn-primary"
+            onClick={() => void saveTab(tabId, true)}
+            title="用当前编辑器内容覆盖磁盘上的外部修改"
+          >
+            强制覆盖保存
+          </button>
+          <button
             className="btn btn-xs btn-ghost"
             onClick={() => void reloadTabFromDisk(tabId, true)}
-            title="重新读取磁盘内容"
+            title="重新读取磁盘内容并放弃当前编辑"
           >
             重新加载
           </button>

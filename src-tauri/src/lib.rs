@@ -55,13 +55,14 @@ pub fn run() {
             Ok(())
         })
         .manage(AppState {
-            pty: Mutex::new(HashMap::new()),
+            pty: Arc::new(Mutex::new(HashMap::new())),
             watcher: Mutex::new(None),
             tsc: TscState {
-                pid: Mutex::new(None),
+                pid: Arc::new(Mutex::new(None)),
                 seq: Arc::new(AtomicU64::new(0)),
-                spawn_lock: Mutex::new(()),
+                spawn_lock: Arc::new(Mutex::new(())),
             },
+            search: search::SearchState::new(),
             launch_queue: Mutex::new(Vec::new()),
         })
         .invoke_handler(tauri::generate_handler![

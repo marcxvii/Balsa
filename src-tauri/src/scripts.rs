@@ -246,8 +246,14 @@ fn scan_dir(root: &Path, rel_dir: &str, depth: usize, out: &mut Vec<PackageInfo>
 }
 
 #[tauri::command]
-pub fn scan_packages(root: String) -> Result<Vec<PackageInfo>, String> {
-    let path = Path::new(&root);
+pub async fn scan_packages(root: String) -> Result<Vec<PackageInfo>, String> {
+    tokio::task::spawn_blocking(move || scan_packages_impl(&root))
+        .await
+        .map_err(|e| format!("scan_packages 任务失败: {}", e))?
+}
+
+fn scan_packages_impl(root: &str) -> Result<Vec<PackageInfo>, String> {
+    let path = Path::new(root);
     if !path.is_dir() {
         return Err(format!("项目目录不存在: {}", root));
     }

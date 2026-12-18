@@ -23,7 +23,11 @@ pub struct ReadFileResult {
     pub mtime: u64,
     pub eol: String,
     pub size: u64,
+    pub bom: bool,
 }
+
+pub const CONFLICT_PREFIX: &str = "文件冲突：";
+const UTF8_BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
 
 #[derive(Serialize, Clone, Debug)]
 pub struct WriteFileResult {
@@ -40,9 +44,15 @@ fn mtime_millis(meta: &fs::Metadata) -> u64 {
 }
 
 #[tauri::command]
-pub fn list_dir(root: String, rel: String) -> Result<Vec<DirEntryInfo>, String> {
-    let rel = normalize_rel(&rel);
-    let dir = rel_to_abs(&root, &rel);
+pub async fn list_dir(root: String, rel: String) -> Result<Vec<DirEntryInfo>, String> {
+    tokio::task::spawn_blocking(move || list_dir_impl(&root, &rel))
+        .await
+        .map_err(|e| format!("list_dir 任务失败: {}", e))?
+}
+
+fn list_dir_impl(root: &str, rel: &str) -> Result<Vec<DirEntryInfo>, String> {
+    let rel = normalize_rel(rel);
+    let dir = rel_to_abs(root, &rel);
     let read = fs::read_dir(&dir).map_err(|e| format!("无法读取目录 {}: {}", dir.display(), e))?;
     let mut entries: Vec<DirEntryInfo> = Vec::new();
     for item in read.flatten() {
@@ -105,9 +115,15 @@ fn sniff_utf16_or_32(bytes: &[u8]) -> Option<&'static str> {
 }
 
 #[tauri::command]
-pub fn read_file(root: String, rel: String) -> Result<ReadFileResult, String> {
-    let rel = normalize_rel(&rel);
-    let abs = rel_to_abs(&root, &rel);
+pub async fn read_file(root: String, rel: String) -> Result<ReadFileResult, String> {
+    tokio::task::spawn_blocking(move || read_file_impl(&root, &rel))
+        .await
+        .map_err(|e| format!("read_file 任务失败: {}", e))?
+}
+
+fn read_file_impl(root: &str, rel: &str) -> Result<ReadFileResult, String> {
+    let rel = normalize_rel(rel);
+    let abs = rel_to_abs(root, &rel);
     let meta = fs::metadata(&abs).map_err(|e| format!("无法打开文件 {}: {}", rel, e))?;
     if meta.is_dir() {
         return Err(format!("{} 是目录，不是文件", rel));
@@ -126,11 +142,12 @@ pub fn read_file(root: String, rel: String) -> Result<ReadFileResult, String> {
             rel, enc
         ));
     }
-    let content = match String::from_utf8(bytes) {
-        Ok(text) => text,
-        Err(err) => {
-            let bytes = err.into_bytes();
-            if is_binary(&bytes) {
+    let bom = bytes.starts_with(UTF8_BOM);
+    let body = if bom { &bytes[UTF8_BOM.len()..] } else { &bytes[..] };
+    let content = match std::str::from_utf8(body) {
+        Ok(text) => text.to_string(),
+        Err(_) => {
+            if is_binary(body) {
                 return Err(format!("{} 是二进制文件，无法作为文本预览", rel));
             }
             return Err(format!(
@@ -146,6 +163,7 @@ pub fn read_file(root: String, rel: String) -> Result<ReadFileResult, String> {
         mtime: mtime_millis(&meta),
         eol: eol.to_string(),
         size: meta.len(),
+        bom,
     })
 }
 
@@ -170,21 +188,59 @@ fn apply_eol(content: &str, eol: Option<&str>) -> String {
 }
 
 #[tauri::command]
-pub fn write_file(
+pub async fn write_file(
     root: String,
     rel: String,
     content: String,
     eol: Option<String>,
+    bom: Option<bool>,
+    expected_mtime: Option<u64>,
 ) -> Result<WriteFileResult, String> {
-    let rel = normalize_rel(&rel);
-    let abs = rel_to_abs(&root, &rel);
+    tokio::task::spawn_blocking(move || {
+        write_file_impl(
+            &root,
+            &rel,
+            &content,
+            eol.as_deref(),
+            bom.unwrap_or(false),
+            expected_mtime,
+        )
+    })
+    .await
+    .map_err(|e| format!("write_file 任务失败: {}", e))?
+}
+
+fn write_file_impl(
+    root: &str,
+    rel: &str,
+    content: &str,
+    eol: Option<&str>,
+    bom: bool,
+    expected_mtime: Option<u64>,
+) -> Result<WriteFileResult, String> {
+    let rel = normalize_rel(rel);
+    let abs = rel_to_abs(root, &rel);
+    if let Some(expected) = expected_mtime {
+        let current = fs::metadata(&abs).map(|m| mtime_millis(&m)).ok();
+        if current != Some(expected) {
+            return Err(format!(
+                "{}{} 已在磁盘上被外部修改，请选择载入磁盘版本或强制覆盖保存",
+                CONFLICT_PREFIX, rel
+            ));
+        }
+    }
     if let Some(parent) = abs.parent() {
         if !parent.exists() {
             fs::create_dir_all(parent).map_err(|e| format!("无法创建目录: {}", e))?;
         }
     }
-    let bytes = apply_eol(&content, eol.as_deref());
-    fs::write(&abs, bytes.as_bytes()).map_err(|e| format!("保存 {} 失败: {}", rel, e))?;
+    let text = apply_eol(content, eol);
+    let mut bytes = Vec::with_capacity(text.len() + UTF8_BOM.len());
+    if bom {
+        bytes.extend_from_slice(UTF8_BOM);
+    }
+    bytes.extend_from_slice(text.as_bytes());
+    fs::write(&abs, &bytes).map_err(|e| format!("保存 {} 失败: {}", rel, e))?;
     let meta = fs::metadata(&abs).map_err(|e| format!("保存后无法读取文件信息: {}", e))?;
     Ok(WriteFileResult {
         path: rel,
@@ -216,9 +272,15 @@ fn ensure_parent_dir(abs: &Path, rel: &str) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn create_file(root: String, rel: String) -> Result<String, String> {
-    let rel = validate_rel(&rel)?;
-    let abs = rel_to_abs(&root, &rel);
+pub async fn create_file(root: String, rel: String) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || create_file_impl(&root, &rel))
+        .await
+        .map_err(|e| format!("create_file 任务失败: {}", e))?
+}
+
+fn create_file_impl(root: &str, rel: &str) -> Result<String, String> {
+    let rel = validate_rel(rel)?;
+    let abs = rel_to_abs(root, &rel);
     if fs::symlink_metadata(&abs).is_ok() {
         return Err(format!("{} 已存在", rel));
     }
@@ -232,9 +294,15 @@ pub fn create_file(root: String, rel: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-pub fn create_dir(root: String, rel: String) -> Result<String, String> {
-    let rel = validate_rel(&rel)?;
-    let abs = rel_to_abs(&root, &rel);
+pub async fn create_dir(root: String, rel: String) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || create_dir_impl(&root, &rel))
+        .await
+        .map_err(|e| format!("create_dir 任务失败: {}", e))?
+}
+
+fn create_dir_impl(root: &str, rel: &str) -> Result<String, String> {
+    let rel = validate_rel(rel)?;
+    let abs = rel_to_abs(root, &rel);
     if fs::symlink_metadata(&abs).is_ok() {
         return Err(format!("{} 已存在", rel));
     }
@@ -244,17 +312,23 @@ pub fn create_dir(root: String, rel: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-pub fn rename_path(root: String, rel: String, new_rel: String) -> Result<String, String> {
-    let rel = validate_rel(&rel)?;
-    let new_rel = validate_rel(&new_rel)?;
+pub async fn rename_path(root: String, rel: String, new_rel: String) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || rename_path_impl(&root, &rel, &new_rel))
+        .await
+        .map_err(|e| format!("rename_path 任务失败: {}", e))?
+}
+
+fn rename_path_impl(root: &str, rel: &str, new_rel: &str) -> Result<String, String> {
+    let rel = validate_rel(rel)?;
+    let new_rel = validate_rel(new_rel)?;
     if rel == new_rel {
         return Ok(new_rel);
     }
     if new_rel.starts_with(&format!("{}/", rel)) {
         return Err("不能把目录移动到它自身内部".to_string());
     }
-    let from = rel_to_abs(&root, &rel);
-    let to = rel_to_abs(&root, &new_rel);
+    let from = rel_to_abs(root, &rel);
+    let to = rel_to_abs(root, &new_rel);
     fs::symlink_metadata(&from).map_err(|e| format!("无法访问 {}: {}", rel, e))?;
     let case_only = from
         .to_string_lossy()
@@ -269,9 +343,15 @@ pub fn rename_path(root: String, rel: String, new_rel: String) -> Result<String,
 }
 
 #[tauri::command]
-pub fn delete_path(root: String, rel: String) -> Result<(), String> {
-    let rel = validate_rel(&rel)?;
-    let abs = rel_to_abs(&root, &rel);
+pub async fn delete_path(root: String, rel: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || delete_path_impl(&root, &rel))
+        .await
+        .map_err(|e| format!("delete_path 任务失败: {}", e))?
+}
+
+fn delete_path_impl(root: &str, rel: &str) -> Result<(), String> {
+    let rel = validate_rel(rel)?;
+    let abs = rel_to_abs(root, &rel);
     let meta = fs::symlink_metadata(&abs).map_err(|e| format!("无法访问 {}: {}", rel, e))?;
     if meta.file_type().is_symlink() || !meta.is_dir() {
         fs::remove_file(&abs).map_err(|e| format!("删除 {} 失败: {}", rel, e))?;
@@ -324,8 +404,14 @@ pub fn collect_files(root: &Path) -> Vec<String> {
 }
 
 #[tauri::command]
-pub fn list_files(root: String) -> Result<Vec<String>, String> {
-    let path = Path::new(&root);
+pub async fn list_files(root: String) -> Result<Vec<String>, String> {
+    tokio::task::spawn_blocking(move || list_files_impl(&root))
+        .await
+        .map_err(|e| format!("list_files 任务失败: {}", e))?
+}
+
+fn list_files_impl(root: &str) -> Result<Vec<String>, String> {
+    let path = Path::new(root);
     if !path.is_dir() {
         return Err(format!("项目目录不存在: {}", root));
     }
@@ -374,21 +460,21 @@ mod tests {
     fn create_and_delete_file_and_dir() {
         let td = TempDir::new("create");
         let root = td.root();
-        assert_eq!(create_file(root.clone(), "src/a.ts".into()).unwrap_err(), "上级目录不存在: src/a.ts");
-        assert_eq!(create_dir(root.clone(), "src".into()).unwrap(), "src");
-        assert_eq!(create_file(root.clone(), "src/a.ts".into()).unwrap(), "src/a.ts");
+        assert_eq!(create_file_impl(&root, "src/a.ts").unwrap_err(), "上级目录不存在: src/a.ts");
+        assert_eq!(create_dir_impl(&root, "src").unwrap(), "src");
+        assert_eq!(create_file_impl(&root, "src/a.ts").unwrap(), "src/a.ts");
         assert!(td.0.join("src").join("a.ts").is_file());
-        assert!(create_file(root.clone(), "src/a.ts".into()).is_err());
-        assert!(create_dir(root.clone(), "src".into()).is_err());
+        assert!(create_file_impl(&root, "src/a.ts").is_err());
+        assert!(create_dir_impl(&root, "src").is_err());
 
         fs::write(td.0.join("src").join("a.ts"), "hi").unwrap();
-        delete_path(root.clone(), "src/a.ts".into()).unwrap();
+        delete_path_impl(&root, "src/a.ts").unwrap();
         assert!(!td.0.join("src").join("a.ts").exists());
 
         fs::write(td.0.join("src").join("b.ts"), "hi").unwrap();
-        delete_path(root.clone(), "src".into()).unwrap();
+        delete_path_impl(&root, "src").unwrap();
         assert!(!td.0.join("src").exists());
-        assert!(delete_path(root.clone(), "src".into()).is_err());
+        assert!(delete_path_impl(&root, "src").is_err());
     }
 
     #[test]
@@ -399,15 +485,15 @@ mod tests {
         fs::write(td.0.join("src").join("sub").join("x.ts"), "1").unwrap();
         fs::write(td.0.join("src").join("y.ts"), "2").unwrap();
 
-        assert_eq!(rename_path(root.clone(), "src/y.ts".into(), "src/z.ts".into()).unwrap(), "src/z.ts");
+        assert_eq!(rename_path_impl(&root, "src/y.ts", "src/z.ts").unwrap(), "src/z.ts");
         assert!(td.0.join("src").join("z.ts").is_file());
         assert!(!td.0.join("src").join("y.ts").exists());
 
-        assert_eq!(rename_path(root.clone(), "src".into(), "app".into()).unwrap(), "app");
+        assert_eq!(rename_path_impl(&root, "src", "app").unwrap(), "app");
         assert!(td.0.join("app").join("sub").join("x.ts").is_file());
         assert!(!td.0.join("src").exists());
 
-        assert_eq!(rename_path(root.clone(), "app/z.ts".into(), "app/z.ts".into()).unwrap(), "app/z.ts");
+        assert_eq!(rename_path_impl(&root, "app/z.ts", "app/z.ts").unwrap(), "app/z.ts");
     }
 
     #[test]
@@ -418,14 +504,14 @@ mod tests {
         fs::write(td.0.join("a.ts"), "a").unwrap();
         fs::write(td.0.join("b.ts"), "b").unwrap();
 
-        assert!(rename_path(root.clone(), "a.ts".into(), "b.ts".into()).is_err());
-        assert!(rename_path(root.clone(), "dir".into(), "dir/sub/x".into()).is_err());
-        assert!(create_file(root.clone(), "../escape.ts".into()).is_err());
-        assert!(create_file(root.clone(), "dir/../../escape.ts".into()).is_err());
-        assert!(create_dir(root.clone(), ".git".into()).is_err());
-        assert!(delete_path(root.clone(), "".into()).is_err());
-        assert!(delete_path(root.clone(), ".git/config".into()).is_err());
-        assert!(create_file(root.clone(), "C:/escape.ts".into()).is_err());
+        assert!(rename_path_impl(&root, "a.ts", "b.ts").is_err());
+        assert!(rename_path_impl(&root, "dir", "dir/sub/x").is_err());
+        assert!(create_file_impl(&root, "../escape.ts").is_err());
+        assert!(create_file_impl(&root, "dir/../../escape.ts").is_err());
+        assert!(create_dir_impl(&root, ".git").is_err());
+        assert!(delete_path_impl(&root, "").is_err());
+        assert!(delete_path_impl(&root, ".git/config").is_err());
+        assert!(create_file_impl(&root, "C:/escape.ts").is_err());
         assert!(td.0.parent().unwrap().join("escape.ts").exists() == false);
     }
 
@@ -434,25 +520,78 @@ mod tests {
         let td = TempDir::new("encoding");
         let root = td.root();
         fs::write(td.0.join("ok.ts"), "const a = '你好';\r\n").unwrap();
-        let ok = read_file(root.clone(), "ok.ts".into()).unwrap();
+        let ok = read_file_impl(&root, "ok.ts").unwrap();
         assert_eq!(ok.content, "const a = '你好';\n");
         assert_eq!(ok.eol, "crlf");
+        assert!(!ok.bom);
 
         fs::write(td.0.join("gbk.txt"), [0xC4, 0xE3, 0xBA, 0xC3]).unwrap();
-        let err = read_file(root.clone(), "gbk.txt".into()).unwrap_err();
+        let err = read_file_impl(&root, "gbk.txt").unwrap_err();
         assert!(err.contains("不是 UTF-8"), "{}", err);
 
         fs::write(td.0.join("le.txt"), [0xFF, 0xFE, b'a', 0, b'b', 0]).unwrap();
-        let err = read_file(root.clone(), "le.txt".into()).unwrap_err();
+        let err = read_file_impl(&root, "le.txt").unwrap_err();
         assert!(err.contains("UTF-16 LE"), "{}", err);
 
         fs::write(td.0.join("le_nobom.txt"), [b'a', 0, b'b', 0, b'c', 0, b'd', 0]).unwrap();
-        let err = read_file(root.clone(), "le_nobom.txt".into()).unwrap_err();
+        let err = read_file_impl(&root, "le_nobom.txt").unwrap_err();
         assert!(err.contains("UTF-16 LE"), "{}", err);
 
         fs::write(td.0.join("bin.dat"), [0x89, b'P', b'N', b'G', 0, 0, 0, 0]).unwrap();
-        let err = read_file(root.clone(), "bin.dat".into()).unwrap_err();
+        let err = read_file_impl(&root, "bin.dat").unwrap_err();
         assert!(err.contains("二进制"), "{}", err);
+    }
+
+    #[test]
+    fn bom_is_detected_and_preserved_on_write() {
+        let td = TempDir::new("bom");
+        let root = td.root();
+        let mut with_bom = UTF8_BOM.to_vec();
+        with_bom.extend_from_slice("hello\n".as_bytes());
+        fs::write(td.0.join("bom.txt"), &with_bom).unwrap();
+        let read = read_file_impl(&root, "bom.txt").unwrap();
+        assert!(read.bom);
+        assert_eq!(read.content, "hello\n");
+
+        write_file_impl(&root, "bom.txt", "hello2\n", Some("lf"), read.bom, None).unwrap();
+        let raw = fs::read(td.0.join("bom.txt")).unwrap();
+        assert!(raw.starts_with(UTF8_BOM));
+        assert_eq!(&raw[UTF8_BOM.len()..], b"hello2\n");
+        assert!(read_file_impl(&root, "bom.txt").unwrap().bom);
+
+        write_file_impl(&root, "plain.txt", "plain\n", Some("lf"), false, None).unwrap();
+        let raw_plain = fs::read(td.0.join("plain.txt")).unwrap();
+        assert!(!raw_plain.starts_with(UTF8_BOM));
+        assert_eq!(raw_plain, b"plain\n");
+    }
+
+    #[test]
+    fn write_file_rejects_stale_mtime() {
+        let td = TempDir::new("mtime");
+        let root = td.root();
+        fs::write(td.0.join("a.ts"), "original").unwrap();
+        let read = read_file_impl(&root, "a.ts").unwrap();
+
+        // Matching mtime succeeds and returns the new mtime.
+        let saved = write_file_impl(&root, "a.ts", "mine", Some("lf"), false, Some(read.mtime)).unwrap();
+        assert_eq!(fs::read_to_string(td.0.join("a.ts")).unwrap(), "mine");
+        assert!(saved.mtime >= read.mtime);
+
+        // External modification changes content/mtime; stale expected_mtime must fail.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(td.0.join("a.ts"), "external-change").unwrap();
+        let err = write_file_impl(&root, "a.ts", "overwrite", Some("lf"), false, Some(saved.mtime)).unwrap_err();
+        assert!(err.starts_with(CONFLICT_PREFIX), "{}", err);
+        assert_eq!(fs::read_to_string(td.0.join("a.ts")).unwrap(), "external-change");
+
+        // None skips the check (used by explicit force overwrite).
+        write_file_impl(&root, "a.ts", "forced", Some("lf"), false, None).unwrap();
+        assert_eq!(fs::read_to_string(td.0.join("a.ts")).unwrap(), "forced");
+
+        // Missing file with expected_mtime is also a conflict.
+        let err = write_file_impl(&root, "missing.ts", "x", Some("lf"), false, Some(123)).unwrap_err();
+        assert!(err.starts_with(CONFLICT_PREFIX), "{}", err);
+        assert!(!td.0.join("missing.ts").exists());
     }
 
     #[test]

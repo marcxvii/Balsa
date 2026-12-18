@@ -112,6 +112,10 @@ export function GlobalSearchDialog() {
           exclude.trim() || null,
         );
         if (seq !== seqRef.current || getState().projectRoot !== root) return;
+        if (res.cancelled) {
+          setLoading(false);
+          return;
+        }
         setResult(res);
         setLoading(false);
       } catch (e) {

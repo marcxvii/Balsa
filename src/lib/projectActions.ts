@@ -12,14 +12,19 @@ let fsUnlisten: UnlistenFn | null = null;
 let fsListening = false;
 let fsStartPromise: Promise<void> | null = null;
 
-function toRel(root: string, abs: string): string | null {
+function toRel(root: string, absOrRel: string): string | null {
+  const slashPath = absOrRel.replace(/\\/g, "/");
+  const isAbsolute = slashPath.startsWith("/") || /^[A-Za-z]:/.test(slashPath) || slashPath.startsWith("//");
+  if (!isAbsolute) {
+    const rel = slashPath.replace(/^(\.\/)+/, "").replace(/^\/+/, "");
+    return rel;
+  }
   const nr = normalizePath(root);
-  const na = normalizePath(abs.replace(/\\/g, "/"));
+  const na = normalizePath(slashPath);
   if (na === nr) return "";
   if (na.startsWith(nr + "/")) {
-    const absNorm = abs.replace(/\\/g, "/");
     const rootNorm = root.replace(/\\/g, "/").replace(/\/+$/, "");
-    return absNorm.slice(rootNorm.length + 1);
+    return slashPath.slice(rootNorm.length + 1);
   }
   return null;
 }

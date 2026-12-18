@@ -8,7 +8,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 
 use crate::state::AppState;
-use crate::util::normalize_rel;
+use crate::util::{is_ignored_dir, normalize_rel};
 
 #[derive(Serialize, Clone, Debug, Default)]
 pub struct FsChangePayload {
@@ -17,7 +17,7 @@ pub struct FsChangePayload {
 }
 
 fn is_noise(rel: &str) -> bool {
-    rel.split('/').any(|part| part == "node_modules")
+    rel.split('/').any(is_ignored_dir)
 }
 
 /// Start watching the project root. Replaces any previous watcher, which also stops its thread.
@@ -109,5 +109,29 @@ pub fn watch_project(
 pub fn unwatch_project(state: State<'_, AppState>) {
     if let Ok(mut guard) = state.watcher.lock() {
         *guard = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::util::IGNORED_DIRS;
+
+    #[test]
+    fn noise_filters_all_ignored_dirs() {
+        for dir in IGNORED_DIRS {
+            let nested = format!("src/{}/file.ts", dir);
+            let direct = format!("{}/file.ts", dir);
+            assert!(is_noise(&direct), "expected {} to be noise", direct);
+            assert!(is_noise(&nested), "expected {} to be noise", nested);
+        }
+    }
+
+    #[test]
+    fn noise_keeps_source_paths() {
+        assert!(!is_noise("src/App.tsx"));
+        assert!(!is_noise("package.json"));
+        assert!(!is_noise("build-tools/index.js"));
+        assert!(!is_noise("src/distribution/map.ts"));
     }
 }

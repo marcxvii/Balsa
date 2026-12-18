@@ -22,8 +22,14 @@ import type {
 export const api = {
   listDir: (root: string, rel: string) => invoke<DirEntryInfo[]>("list_dir", { root, rel }),
   readFile: (root: string, rel: string) => invoke<ReadFileResult>("read_file", { root, rel }),
-  writeFile: (root: string, rel: string, content: string, eol: "lf" | "crlf") =>
-    invoke<WriteFileResult>("write_file", { root, rel, content, eol }),
+  writeFile: (
+    root: string,
+    rel: string,
+    content: string,
+    eol: "lf" | "crlf",
+    bom = false,
+    expectedMtime: number | null = null,
+  ) => invoke<WriteFileResult>("write_file", { root, rel, content, eol, bom, expectedMtime }),
   createFile: (root: string, rel: string) => invoke<string>("create_file", { root, rel }),
   createDir: (root: string, rel: string) => invoke<string>("create_dir", { root, rel }),
   renamePath: (root: string, rel: string, newRel: string) => invoke<string>("rename_path", { root, rel, newRel }),

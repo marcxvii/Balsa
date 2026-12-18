@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command as StdCommand, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use regex::Regex;
@@ -17,9 +17,9 @@ use crate::util::{decode_output, hide_console, hide_console_tokio, normalize_rel
 
 #[derive(Default)]
 pub struct TscState {
-    pub pid: Mutex<Option<u32>>,
-    pub seq: std::sync::Arc<AtomicU64>,
-    pub spawn_lock: Mutex<()>,
+    pub pid: Arc<Mutex<Option<u32>>>,
+    pub seq: Arc<AtomicU64>,
+    pub spawn_lock: Arc<Mutex<()>>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -287,13 +287,24 @@ pub fn parse_tsc_output(raw: &str, root: &Path) -> Vec<Diagnostic> {
 pub async fn tsc_check(root: String, state: State<'_, AppState>) -> Result<TsCheckResult, String> {
     let start = Instant::now();
     let root_path = PathBuf::from(&root);
-    let umi = detect_umi(&root_path);
-    let (tsc_kind, tsc_path) = find_tsc(&root_path);
+    let pid_slot = state.tsc.pid.clone();
+    let seq_counter = state.tsc.seq.clone();
+    let spawn_lock = state.tsc.spawn_lock.clone();
 
-    let seq = state.tsc.seq.fetch_add(1, Ordering::SeqCst) + 1;
+    let detect_root = root_path.clone();
+    let umi = tokio::task::spawn_blocking(move || detect_umi(&detect_root))
+        .await
+        .map_err(|e| format!("detect_umi 任务失败: {}", e))?;
+    let tsc_root = root_path.clone();
+    let (tsc_kind, tsc_path) = tokio::task::spawn_blocking(move || find_tsc(&tsc_root))
+        .await
+        .map_err(|e| format!("find_tsc 任务失败: {}", e))?;
+
+    let seq = seq_counter.fetch_add(1, Ordering::SeqCst) + 1;
     let Some(tsc_file) = tsc_path.clone() else {
-        if let Some(old_pid) = state.tsc.pid.lock().unwrap().take() {
-            kill_pid_tree(old_pid);
+        let old_pid = pid_slot.lock().ok().and_then(|mut g| g.take());
+        if let Some(old_pid) = old_pid {
+            let _ = tokio::task::spawn_blocking(move || kill_pid_tree(old_pid)).await;
         }
         return Ok(TsCheckResult {
             status: "missing".to_string(),
@@ -308,40 +319,52 @@ pub async fn tsc_check(root: String, state: State<'_, AppState>) -> Result<TsChe
     };
 
     // Starting a new check: hold the spawn lock, cancel the previous tsc, spawn the new one.
-    let mut cmd = Command::new(&tsc_file);
-    cmd.args(["--noEmit", "--pretty", "false"])
-        .current_dir(&root_path)
-        .env("NO_COLOR", "1")
-        .env("FORCE_COLOR", "0")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    hide_console_tokio(&mut cmd);
-
-    let child = {
-        let _guard = state.tsc.spawn_lock.lock().unwrap();
-        if let Some(old_pid) = state.tsc.pid.lock().unwrap().take() {
-            kill_pid_tree(old_pid);
-        }
-        match cmd.spawn() {
-            Ok(c) => {
-                if let Some(pid) = c.id() {
-                    *state.tsc.pid.lock().unwrap() = Some(pid);
+    let spawn_result = {
+        let pid_slot = pid_slot.clone();
+        let spawn_lock = spawn_lock.clone();
+        let tsc_file = tsc_file.clone();
+        let root_for_spawn = root_path.clone();
+        tokio::task::spawn_blocking(move || {
+            let _guard = spawn_lock.lock().unwrap();
+            let old_pid = pid_slot.lock().unwrap().take();
+            if let Some(old_pid) = old_pid {
+                kill_pid_tree(old_pid);
+            }
+            let mut cmd = Command::new(&tsc_file);
+            cmd.args(["--noEmit", "--pretty", "false"])
+                .current_dir(&root_for_spawn)
+                .env("NO_COLOR", "1")
+                .env("FORCE_COLOR", "0")
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            hide_console_tokio(&mut cmd);
+            match cmd.spawn() {
+                Ok(c) => {
+                    if let Some(pid) = c.id() {
+                        *pid_slot.lock().unwrap() = Some(pid);
+                    }
+                    Ok(c)
                 }
-                c
+                Err(e) => Err(e),
             }
-            Err(e) => {
-                return Ok(TsCheckResult {
-                    status: "failed".to_string(),
-                    tsc_kind,
-                    tsc_path: Some(tsc_file.clone()),
-                    diagnostics: Vec::new(),
-                    raw_output: format!("启动 tsc 失败（{}）: {}", tsc_file, e),
-                    exit_code: None,
-                    duration_ms: start.elapsed().as_millis() as u64,
-                    umi,
-                });
-            }
+        })
+        .await
+        .map_err(|e| format!("tsc spawn 任务失败: {}", e))?
+    };
+    let child = match spawn_result {
+        Ok(c) => c,
+        Err(e) => {
+            return Ok(TsCheckResult {
+                status: "failed".to_string(),
+                tsc_kind,
+                tsc_path: Some(tsc_file.clone()),
+                diagnostics: Vec::new(),
+                raw_output: format!("启动 tsc 失败（{}）: {}", tsc_file, e),
+                exit_code: None,
+                duration_ms: start.elapsed().as_millis() as u64,
+                umi,
+            });
         }
     };
     let own_pid = child.id();
@@ -352,13 +375,13 @@ pub async fn tsc_check(root: String, state: State<'_, AppState>) -> Result<TsChe
         .map_err(|e| format!("等待 tsc 退出失败: {}", e))?;
 
     {
-        let mut guard = state.tsc.pid.lock().unwrap();
+        let mut guard = pid_slot.lock().unwrap();
         if *guard == own_pid {
             *guard = None;
         }
     }
 
-    if state.tsc.seq.load(Ordering::SeqCst) != seq {
+    if seq_counter.load(Ordering::SeqCst) != seq {
         return Ok(TsCheckResult {
             status: "cancelled".to_string(),
             tsc_kind,
@@ -402,13 +425,13 @@ pub async fn tsc_check(root: String, state: State<'_, AppState>) -> Result<TsChe
 }
 
 #[tauri::command]
-pub fn tsc_cancel(state: State<'_, AppState>) {
+pub async fn tsc_cancel(state: State<'_, AppState>) -> Result<(), String> {
     state.tsc.seq.fetch_add(1, Ordering::SeqCst);
-    if let Ok(mut guard) = state.tsc.pid.lock() {
-        if let Some(pid) = guard.take() {
-            kill_pid_tree(pid);
-        }
+    let pid = state.tsc.pid.lock().ok().and_then(|mut guard| guard.take());
+    if let Some(pid) = pid {
+        let _ = tokio::task::spawn_blocking(move || kill_pid_tree(pid)).await;
     }
+    Ok(())
 }
 
 #[cfg(test)]

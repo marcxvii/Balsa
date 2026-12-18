@@ -2,16 +2,95 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use regex::RegexBuilder;
 use serde::Serialize;
 
 use crate::fs_ops::collect_files;
-use crate::util::{decode_output, hide_console, is_binary, normalize_rel};
+use crate::tsc::kill_pid_tree;
+use crate::util::{decode_output, hide_console, is_binary, normalize_rel, IGNORED_DIRS};
 
 const MAX_MATCHES: usize = 500;
 const MAX_MATCHES_PER_FILE: usize = 40;
 const MAX_SEARCH_FILE_BYTES: u64 = 1_500_000;
+
+#[derive(Clone)]
+pub struct SearchToken {
+    cancelled: Arc<AtomicBool>,
+    pid: Arc<Mutex<Option<u32>>>,
+}
+
+impl SearchToken {
+    pub fn new() -> Self {
+        Self {
+            cancelled: Arc::new(AtomicBool::new(false)),
+            pid: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    /// Marks the search cancelled and returns the active child pid, if any.
+    pub fn cancel(&self) -> Option<u32> {
+        self.cancelled.store(true, Ordering::SeqCst);
+        self.pid.lock().ok().and_then(|mut g| g.take())
+    }
+
+    fn register_pid(&self, pid: u32) -> bool {
+        let mut guard = match self.pid.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if self.is_cancelled() {
+            return false;
+        }
+        *guard = Some(pid);
+        true
+    }
+
+    fn clear_pid(&self, pid: u32) {
+        let mut guard = match self.pid.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if *guard == Some(pid) {
+            *guard = None;
+        }
+    }
+}
+
+pub struct SearchState {
+    seq: Arc<AtomicU64>,
+    active: Arc<Mutex<Option<SearchToken>>>,
+}
+
+impl SearchState {
+    pub fn new() -> Self {
+        Self {
+            seq: Arc::new(AtomicU64::new(0)),
+            active: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// Starts a new search version, cancelling the previous one. Returns (version, token, old_pid).
+    pub fn begin(&self) -> (u64, SearchToken, Option<u32>) {
+        let version = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let token = SearchToken::new();
+        let previous = {
+            let mut guard = match self.active.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            std::mem::replace(&mut *guard, Some(token.clone()))
+        };
+        let old_pid = previous.and_then(|p| p.cancel());
+        (version, token, old_pid)
+    }
+}
 
 #[derive(Serialize, Clone, Debug)]
 pub struct SearchMatch {
@@ -26,6 +105,7 @@ pub struct SearchResult {
     pub matches: Vec<SearchMatch>,
     pub truncated: bool,
     pub engine: String,
+    pub cancelled: bool,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -170,6 +250,15 @@ fn path_allowed(rel: &str, include: &Option<GlobMatcher>, exclude: &Option<GlobM
     true
 }
 
+fn cancelled_result(engine: &str) -> SearchResult {
+    SearchResult {
+        matches: Vec::new(),
+        truncated: false,
+        engine: engine.to_string(),
+        cancelled: true,
+    }
+}
+
 fn search_with_rg(
     root: &Path,
     query: &str,
@@ -177,7 +266,11 @@ fn search_with_rg(
     case_sensitive: bool,
     include: &[String],
     exclude: &[String],
+    token: &SearchToken,
 ) -> Result<Option<SearchResult>, String> {
+    if token.is_cancelled() {
+        return Ok(Some(cancelled_result("rg")));
+    }
     let mut cmd = Command::new("rg");
     cmd.current_dir(root)
         .args([
@@ -193,22 +286,9 @@ fn search_with_rg(
     for pattern in include {
         cmd.args(["--glob", pattern.as_str()]);
     }
-    cmd.args([
-        "--glob",
-        "!**/node_modules/**",
-        "--glob",
-        "!**/.git/**",
-        "--glob",
-        "!**/dist/**",
-        "--glob",
-        "!**/build/**",
-        "--glob",
-        "!**/.umi/**",
-        "--glob",
-        "!**/.next/**",
-        "--glob",
-        "!**/coverage/**",
-    ]);
+    for dir in IGNORED_DIRS {
+        cmd.args(["--glob", &format!("!**/{}/**", dir)]);
+    }
     for pattern in exclude {
         let neg = if pattern.starts_with('!') {
             pattern.clone()
@@ -234,6 +314,12 @@ fn search_with_rg(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("无法启动 ripgrep: {}", e)),
     };
+    let pid = child.id();
+    if !token.register_pid(pid) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Ok(Some(cancelled_result("rg")));
+    }
 
     let stdout = child.stdout.take().ok_or_else(|| "无法读取 rg 输出".to_string())?;
     let mut reader = BufReader::new(stdout);
@@ -242,10 +328,25 @@ fn search_with_rg(
     let mut truncated = false;
 
     loop {
+        if token.is_cancelled() {
+            let _ = child.kill();
+            let _ = child.wait();
+            token.clear_pid(pid);
+            return Ok(Some(cancelled_result("rg")));
+        }
         line.clear();
-        let n = reader
-            .read_line(&mut line)
-            .map_err(|e| format!("读取 rg 输出失败: {}", e))?;
+        let n = match reader.read_line(&mut line) {
+            Ok(n) => n,
+            Err(e) => {
+                if token.is_cancelled() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    token.clear_pid(pid);
+                    return Ok(Some(cancelled_result("rg")));
+                }
+                return Err(format!("读取 rg 输出失败: {}", e));
+            }
+        };
         if n == 0 {
             break;
         }
@@ -295,6 +396,10 @@ fn search_with_rg(
         stderr = decode_output(&buf);
     }
     let status = child.wait().map_err(|e| format!("等待 rg 退出失败: {}", e))?;
+    token.clear_pid(pid);
+    if token.is_cancelled() {
+        return Ok(Some(cancelled_result("rg")));
+    }
     if !truncated && !status.success() && status.code() == Some(2) {
         return Err(format!("搜索失败（ripgrep）: {}", stderr.trim()));
     }
@@ -303,6 +408,7 @@ fn search_with_rg(
         matches,
         truncated,
         engine: "rg".to_string(),
+        cancelled: false,
     }))
 }
 
@@ -313,7 +419,11 @@ fn search_native(
     case_sensitive: bool,
     include: &[String],
     exclude: &[String],
+    token: &SearchToken,
 ) -> Result<SearchResult, String> {
+    if token.is_cancelled() {
+        return Ok(cancelled_result("native"));
+    }
     let include_matcher = GlobMatcher::compile(include)?;
     let exclude_matcher = GlobMatcher::compile(exclude)?;
     let compiled = if regex {
@@ -333,6 +443,9 @@ fn search_native(
     let mut truncated = false;
 
     'files: for rel in collect_files(root) {
+        if token.is_cancelled() {
+            return Ok(cancelled_result("native"));
+        }
         if !path_allowed(&rel, &include_matcher, &exclude_matcher) {
             continue;
         }
@@ -391,48 +504,81 @@ fn search_native(
         matches,
         truncated,
         engine: "native".to_string(),
+        cancelled: token.is_cancelled(),
     })
 }
 
 #[tauri::command]
-pub fn search_text(
+pub async fn search_text(
     root: String,
     query: String,
     regex: bool,
     case_sensitive: bool,
     include: Option<String>,
     exclude: Option<String>,
+    state: tauri::State<'_, crate::state::AppState>,
+) -> Result<SearchResult, String> {
+    let (_version, token, old_pid) = state.search.begin();
+    if let Some(pid) = old_pid {
+        tokio::task::spawn_blocking(move || kill_pid_tree(pid));
+    }
+    tokio::task::spawn_blocking(move || {
+        search_text_impl(
+            &root,
+            &query,
+            regex,
+            case_sensitive,
+            &include,
+            &exclude,
+            &token,
+        )
+    })
+    .await
+    .map_err(|e| format!("search_text 任务失败: {}", e))?
+}
+
+fn search_text_impl(
+    root: &str,
+    query: &str,
+    regex: bool,
+    case_sensitive: bool,
+    include: &Option<String>,
+    exclude: &Option<String>,
+    token: &SearchToken,
 ) -> Result<SearchResult, String> {
     if query.is_empty() {
         return Ok(SearchResult {
             matches: Vec::new(),
             truncated: false,
             engine: "rg".to_string(),
+            cancelled: false,
         });
     }
-    let path = Path::new(&root);
+    let path = Path::new(root);
     if !path.is_dir() {
         return Err(format!("项目目录不存在: {}", root));
     }
-    let include_patterns = split_patterns(&include);
-    let exclude_patterns = split_patterns(&exclude);
+    let include_patterns = split_patterns(include);
+    let exclude_patterns = split_patterns(exclude);
     if let Some(result) = search_with_rg(
         path,
-        &query,
+        query,
         regex,
         case_sensitive,
         &include_patterns,
         &exclude_patterns,
+        token,
     )? {
         return Ok(result);
     }
     search_native(
         path,
-        &query,
+        query,
         regex,
         case_sensitive,
         &include_patterns,
         &exclude_patterns,
+        token,
     )
 }
 
@@ -481,7 +627,7 @@ impl ReplaceMatcher {
 }
 
 #[tauri::command]
-pub fn replace_in_text(
+pub async fn replace_in_text(
     root: String,
     query: String,
     replacement: String,
@@ -490,16 +636,40 @@ pub fn replace_in_text(
     include: Option<String>,
     exclude: Option<String>,
 ) -> Result<ReplaceResult, String> {
+    tokio::task::spawn_blocking(move || {
+        replace_in_text_impl(
+            &root,
+            &query,
+            &replacement,
+            regex,
+            case_sensitive,
+            &include,
+            &exclude,
+        )
+    })
+    .await
+    .map_err(|e| format!("replace_in_text 任务失败: {}", e))?
+}
+
+fn replace_in_text_impl(
+    root: &str,
+    query: &str,
+    replacement: &str,
+    regex: bool,
+    case_sensitive: bool,
+    include: &Option<String>,
+    exclude: &Option<String>,
+) -> Result<ReplaceResult, String> {
     if query.is_empty() {
         return Err("查找内容不能为空".to_string());
     }
-    let root_path = Path::new(&root);
+    let root_path = Path::new(root);
     if !root_path.is_dir() {
         return Err(format!("项目目录不存在: {}", root));
     }
-    let matcher = ReplaceMatcher::build(&query, regex, case_sensitive)?;
-    let include_matcher = GlobMatcher::compile(&split_patterns(&include))?;
-    let exclude_matcher = GlobMatcher::compile(&split_patterns(&exclude))?;
+    let matcher = ReplaceMatcher::build(query, regex, case_sensitive)?;
+    let include_matcher = GlobMatcher::compile(&split_patterns(include))?;
+    let exclude_matcher = GlobMatcher::compile(&split_patterns(exclude))?;
     let mut replacements = 0usize;
     let mut files_changed = Vec::new();
     for rel in collect_files(root_path) {
@@ -516,7 +686,7 @@ pub fn replace_in_text(
             continue;
         }
         let Ok(content) = String::from_utf8(bytes) else { continue };
-        let (next, count) = matcher.replace(&content, &replacement);
+        let (next, count) = matcher.replace(&content, replacement);
         if count == 0 || next == content {
             continue;
         }
@@ -597,14 +767,14 @@ mod tests {
         fs::write(dir.join("src/a.ts"), "const foo = 1;\r\nlet foo = 2;\r\n").unwrap();
         fs::write(dir.join("node_modules/b.ts"), "foo\n").unwrap();
 
-        let res = replace_in_text(
-            dir.to_string_lossy().to_string(),
-            "foo".to_string(),
-            "bar".to_string(),
+        let res = replace_in_text_impl(
+            &dir.to_string_lossy(),
+            "foo",
+            "bar",
             false,
             true,
-            None,
-            None,
+            &None,
+            &None,
         )
         .unwrap();
         assert_eq!(res.replacements, 2);
@@ -614,6 +784,62 @@ mod tests {
             "const bar = 1;\r\nlet bar = 2;\r\n"
         );
         assert_eq!(fs::read_to_string(dir.join("node_modules/b.ts")).unwrap(), "foo\n");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn search_state_cancels_previous_and_bumps_version() {
+        let state = SearchState::new();
+        let (v1, t1, old1) = state.begin();
+        assert_eq!(v1, 1);
+        assert!(old1.is_none());
+        assert!(!t1.is_cancelled());
+        assert!(t1.register_pid(4242));
+        let (v2, t2, old2) = state.begin();
+        assert_eq!(v2, 2);
+        assert!(t1.is_cancelled());
+        assert_eq!(old2, Some(4242));
+        assert!(!t2.is_cancelled());
+        assert!(!t1.register_pid(999));
+    }
+
+    #[test]
+    fn cancelled_search_stops_before_scanning() {
+        let token = SearchToken::new();
+        token.cancel();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let rg = search_with_rg(root, "fn", false, true, &[], &[], &token)
+            .unwrap()
+            .unwrap();
+        assert!(rg.cancelled);
+        assert!(rg.matches.is_empty());
+        let native = search_native(root, "fn", false, true, &[], &[], &token).unwrap();
+        assert!(native.cancelled);
+        assert!(native.matches.is_empty());
+    }
+
+    #[test]
+    fn search_text_impl_returns_matches() {
+        let dir = std::env::temp_dir().join(format!("balsa-search-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::create_dir_all(dir.join("node_modules")).unwrap();
+        fs::write(dir.join("src/a.ts"), "const needle = 1;\n").unwrap();
+        fs::write(dir.join("node_modules/b.ts"), "needle\n").unwrap();
+        let token = SearchToken::new();
+        let res = search_text_impl(
+            &dir.to_string_lossy(),
+            "needle",
+            false,
+            true,
+            &None,
+            &None,
+            &token,
+        )
+        .unwrap();
+        assert!(!res.cancelled);
+        assert_eq!(res.matches.len(), 1);
+        assert_eq!(res.matches[0].path, "src/a.ts");
         let _ = fs::remove_dir_all(&dir);
     }
 }
