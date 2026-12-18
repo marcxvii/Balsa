@@ -441,7 +441,19 @@ export interface EditorCallbacks {
   onCursor?: (line: number, column: number) => void;
 }
 
+// Cached EditorStates keep their updateListener extension across tab switches, so the
+// listener must resolve callbacks from the live mount instead of a stale closure.
+const tabCallbacks = new Map<string, EditorCallbacks>();
+
+export function registerTabCallbacks(tabId: string, callbacks: EditorCallbacks): () => void {
+  tabCallbacks.set(tabId, callbacks);
+  return () => {
+    if (tabCallbacks.get(tabId) === callbacks) tabCallbacks.delete(tabId);
+  };
+}
+
 export function createFileState(opts: {
+  tabId: string;
   doc: string;
   path: string;
   editMode: boolean;
@@ -487,12 +499,13 @@ export function createFileState(opts: {
       large ? [] : languageForPath(opts.path),
       large ? [] : jsxAutoClose(opts.path),
       EditorView.updateListener.of((update) => {
-        opts.callbacks.onUpdate?.(update.state);
-        if (update.docChanged) opts.callbacks.onDocChange?.();
+        const cb = tabCallbacks.get(opts.tabId) ?? opts.callbacks;
+        cb.onUpdate?.(update.state);
+        if (update.docChanged) cb.onDocChange?.();
         if (update.selectionSet || update.docChanged) {
           const head = update.state.selection.main.head;
           const line = update.state.doc.lineAt(head);
-          opts.callbacks.onCursor?.(line.number, head - line.from + 1);
+          cb.onCursor?.(line.number, head - line.from + 1);
         }
       }),
     ],

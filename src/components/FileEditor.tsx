@@ -12,6 +12,7 @@ import {
   getCachedEditorState,
   readOnlyCompartment,
   readOnlyExtension,
+  registerTabCallbacks,
   registerTabFlush,
   scriptGutterCompartment,
   setCachedEditorState,
@@ -134,9 +135,11 @@ export function FileEditor({ tab }: { tab: EditorTab }) {
     };
     const cached = getCachedEditorState(tabId, cur.rev);
     const currentWrap = getState().wordWrap;
+    const unregisterCallbacks = registerTabCallbacks(tabId, callbacks);
     const state =
       cached?.update({ effects: wrapCompartment.reconfigure(wrapExtension(currentWrap)) }).state ??
       createFileState({
+        tabId,
         doc: cur.content,
         path: cur.path,
         editMode: cur.editMode,
@@ -151,6 +154,7 @@ export function FileEditor({ tab }: { tab: EditorTab }) {
     return () => {
       flushContent();
       unregisterFlush();
+      unregisterCallbacks();
       setCachedEditorState(tabId, view.state, revRef.current);
       view.destroy();
       viewRef.current = null;
