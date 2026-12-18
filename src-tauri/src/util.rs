@@ -45,6 +45,17 @@ pub fn rel_to_abs(root: &str, rel: &str) -> PathBuf {
     }
 }
 
+pub fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{}", rest));
+    }
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        return PathBuf::from(rest);
+    }
+    path
+}
+
 pub fn hide_console(cmd: &mut StdCommand) {
     #[cfg(windows)]
     {

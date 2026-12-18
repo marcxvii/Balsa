@@ -184,3 +184,14 @@ export interface PtyInfo {
   shell_label: string;
   pid: number | null;
 }
+
+export interface LaunchTarget {
+  path: string;
+  is_dir: boolean;
+}
+
+export interface ContextMenuStatus {
+  supported: boolean;
+  enabled: boolean;
+  exe_path: string;
+}

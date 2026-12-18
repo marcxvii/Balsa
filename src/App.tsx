@@ -15,6 +15,7 @@ import { TopBar } from "./components/TopBar";
 import { Welcome } from "./components/Welcome";
 import { closeTab, ensureFileList, saveTab } from "./lib/fileActions";
 import { doPull, openBranchMenu, openCommitPanel, openPushDialog } from "./lib/gitActions";
+import { initLaunchHandling } from "./lib/launchActions";
 import { getState, useApp } from "./lib/store";
 import { terminalManager } from "./lib/terminals";
 
@@ -68,6 +69,19 @@ export default function App() {
   useEffect(() => {
     document.documentElement.style.setProperty("--editor-font-size", `${editorFontSize}px`);
   }, [editorFontSize]);
+
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    let disposed = false;
+    void initLaunchHandling().then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

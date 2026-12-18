@@ -1,7 +1,9 @@
+mod context_menu;
 mod fs_ops;
 mod git;
 #[cfg(test)]
 mod git_tests;
+mod launcher;
 mod pty;
 mod scripts;
 mod search;
@@ -21,8 +23,23 @@ use tsc::TscState;
 
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            let targets = launcher::parse_launch_args(argv.into_iter().skip(1));
+            launcher::enqueue(app, targets);
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
+            let initial = launcher::parse_launch_args(std::env::args().skip(1));
+            if !initial.is_empty() {
+                if let Ok(mut queue) = app.state::<AppState>().launch_queue.lock() {
+                    queue.extend(initial);
+                }
+            }
             // Browser-level shortcuts (Ctrl+F find bar, Ctrl+P print, F5) would hijack
             // the editor's own shortcut handling.
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
@@ -43,6 +60,7 @@ pub fn run() {
                 seq: Arc::new(AtomicU64::new(0)),
                 spawn_lock: Mutex::new(()),
             },
+            launch_queue: Mutex::new(Vec::new()),
         })
         .invoke_handler(tauri::generate_handler![
             fs_ops::list_dir,
@@ -82,6 +100,9 @@ pub fn run() {
             tsc::tsc_check,
             tsc::tsc_cancel,
             webstorm::open_in_webstorm,
+            launcher::take_launch_targets,
+            context_menu::context_menu_status,
+            context_menu::set_context_menu,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build Balsa")
