@@ -1,10 +1,12 @@
+import { lazy, Suspense, useEffect, useState } from "react";
 import { ChevronDown, X } from "lucide-react";
 import { closeLogTab } from "../lib/gitActions";
 import { useApp, type BottomTab } from "../lib/store";
-import { LogView } from "./LogView";
 import { OutputPanel } from "./OutputPanel";
 import { ProblemsPanel } from "./ProblemsPanel";
 import { TerminalPanel } from "./TerminalPanel";
+
+const LogView = lazy(() => import("./LogView").then((m) => ({ default: m.LogView })));
 
 interface TabDef {
   id: BottomTab;
@@ -12,6 +14,10 @@ interface TabDef {
   badge?: string;
   badgeCls?: string;
   closable?: boolean;
+}
+
+function PanelFallback({ label }: { label: string }) {
+  return <div className="flex flex-1 items-center justify-center text-[12px] text-muted">正在加载{label}…</div>;
 }
 
 export function BottomPanel() {
@@ -25,6 +31,18 @@ export function BottomPanel() {
   const gitOutput = useApp((s) => s.gitOutput);
   const logTabOpen = useApp((s) => s.logTabOpen);
   const gitStatus = useApp((s) => s.gitStatus);
+  const [visitedTabs, setVisitedTabs] = useState<Set<BottomTab>>(() => new Set([tab]));
+
+  useEffect(() => {
+    setVisitedTabs((prev) => {
+      if (prev.has(tab)) return prev;
+      const next = new Set(prev);
+      next.add(tab);
+      return next;
+    });
+  }, [tab]);
+
+  const isMounted = (id: BottomTab) => id === tab || visitedTabs.has(id);
 
   const problemCount = tsResult?.diagnostics.length ?? 0;
   const hasOutput = gitOutput.output.length > 0;
@@ -71,6 +89,9 @@ export function BottomPanel() {
                   <span className="h-2 w-2 animate-pulse rounded-full bg-accent" />
                 )}
                 <span className="max-w-[240px] truncate">{t.label}</span>
+                {t.id === "problems" && tsChecking && tsResult && (
+                  <span className="text-[10px] text-accent">待更新</span>
+                )}
                 {t.badge && (
                   <span className={`badge ${t.badgeCls ?? "badge-muted"} h-[15px] px-1 text-[9.5px]`}>
                     {t.badge}
@@ -98,30 +119,38 @@ export function BottomPanel() {
         </button>
       </div>
       <div className="relative min-h-0 flex-1">
-        <div
-          className="absolute inset-0 flex-col"
-          style={{ display: tab === "terminal" ? "flex" : "none" }}
-        >
-          <TerminalPanel />
-        </div>
-        <div
-          className="absolute inset-0 flex-col"
-          style={{ display: tab === "problems" ? "flex" : "none" }}
-        >
-          <ProblemsPanel />
-        </div>
-        <div
-          className="absolute inset-0 flex-col"
-          style={{ display: tab === "output" ? "flex" : "none" }}
-        >
-          <OutputPanel />
-        </div>
-        {logTabOpen && (
+        {isMounted("terminal") && (
+          <div
+            className="absolute inset-0 flex-col"
+            style={{ display: tab === "terminal" ? "flex" : "none" }}
+          >
+            <TerminalPanel />
+          </div>
+        )}
+        {isMounted("problems") && (
+          <div
+            className="absolute inset-0 flex-col"
+            style={{ display: tab === "problems" ? "flex" : "none" }}
+          >
+            <ProblemsPanel />
+          </div>
+        )}
+        {isMounted("output") && (
+          <div
+            className="absolute inset-0 flex-col"
+            style={{ display: tab === "output" ? "flex" : "none" }}
+          >
+            <OutputPanel />
+          </div>
+        )}
+        {logTabOpen && isMounted("log") && (
           <div
             className="absolute inset-0 flex-col"
             style={{ display: tab === "log" ? "flex" : "none" }}
           >
-            <LogView />
+            <Suspense fallback={<PanelFallback label="日志视图" />}>
+              <LogView />
+            </Suspense>
           </div>
         )}
       </div>

@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
@@ -25,6 +25,8 @@ pub struct GitStatus {
     pub is_repo: bool,
     pub branch: Option<String>,
     pub upstream: Option<String>,
+    pub head: Option<String>,
+    pub upstream_sha: Option<String>,
     pub ahead: i32,
     pub behind: i32,
     pub detached: bool,
@@ -47,6 +49,19 @@ pub struct GitOpResult {
     pub operation: Option<String>,
     pub commit_hash: Option<String>,
     pub stage: Option<String>,
+}
+
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoSnapshot {
+    #[serde(default)]
+    pub head: Option<String>,
+    #[serde(default)]
+    pub upstream: Option<String>,
+    #[serde(default)]
+    pub operation: Option<String>,
+    #[serde(default)]
+    pub conflicted: Vec<String>,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -235,7 +250,9 @@ fn parse_status_porcelain(stdout: &str) -> GitStatus {
         }
         if let Some(header) = rec.strip_prefix("# ") {
             if let Some(v) = header.strip_prefix("branch.oid ") {
-                let _ = v;
+                if v != "(initial)" && !v.is_empty() {
+                    st.head = Some(v.to_string());
+                }
             } else if let Some(v) = header.strip_prefix("branch.head ") {
                 if v == "(detached)" {
                     st.detached = true;
@@ -293,33 +310,82 @@ fn parse_status_porcelain(stdout: &str) -> GitStatus {
     st
 }
 
-async fn detect_operation(root: &Path) -> Option<String> {
-    let out = run_git(root, &sv(&["rev-parse", "--git-dir"])).await.ok()?;
+async fn git_path_exists(root: &Path, name: &str) -> bool {
+    let Ok(out) = run_git(root, &sv(&["rev-parse", "--git-path", name])).await else {
+        return false;
+    };
     if !out.success {
-        return None;
+        return false;
     }
     let raw = out.stdout.trim();
     if raw.is_empty() {
-        return None;
+        return false;
     }
-    let git_dir = if Path::new(raw).is_absolute() {
-        PathBuf::from(raw)
+    let p = Path::new(raw);
+    let abs = if p.is_absolute() {
+        p.to_path_buf()
     } else {
-        root.join(raw)
+        root.join(p)
     };
-    if git_dir.join("MERGE_HEAD").exists() {
+    abs.exists()
+}
+
+async fn detect_operation(root: &Path) -> Option<String> {
+    if git_path_exists(root, "MERGE_HEAD").await {
         return Some("merge".to_string());
     }
-    if git_dir.join("rebase-merge").exists() || git_dir.join("rebase-apply").exists() {
+    if git_path_exists(root, "rebase-merge").await
+        || git_path_exists(root, "rebase-apply").await
+    {
         return Some("rebase".to_string());
     }
-    if git_dir.join("CHERRY_PICK_HEAD").exists() {
+    if git_path_exists(root, "CHERRY_PICK_HEAD").await {
         return Some("cherry-pick".to_string());
     }
-    if git_dir.join("REVERT_HEAD").exists() {
+    if git_path_exists(root, "REVERT_HEAD").await {
         return Some("revert".to_string());
     }
     None
+}
+
+async fn rev_parse_opt(root: &Path, rev: &str) -> Option<String> {
+    let out = run_git(root, &sv(&["rev-parse", "--verify", "--quiet", rev]))
+        .await
+        .ok()?;
+    if !out.success {
+        return None;
+    }
+    let s = out.stdout.trim();
+    if s.is_empty() {
+        None
+    } else {
+        Some(s.to_string())
+    }
+}
+
+async fn check_snapshot(
+    root: &Path,
+    expected: Option<&RepoSnapshot>,
+) -> Result<Option<String>, String> {
+    let Some(exp) = expected else {
+        return Ok(None);
+    };
+    let cur = status_details(root).await?;
+    let mismatch = exp.head != cur.head
+        || exp.upstream != cur.upstream
+        || exp.operation != cur.operation
+        || exp.conflicted != cur.conflicted;
+    if mismatch {
+        return Ok(Some(
+            "仓库状态在确认后已发生变化（可能被外部工具修改），已拒绝执行破坏性操作。请重新确认。"
+                .to_string(),
+        ));
+    }
+    Ok(None)
+}
+
+fn is_valid_sha(sha: &str) -> bool {
+    !sha.is_empty() && sha.chars().all(|c| c.is_ascii_hexdigit())
 }
 
 async fn conflict_snapshot(root: &Path) -> (Option<String>, Vec<String>) {
@@ -379,6 +445,9 @@ async fn status_details(root: &Path) -> Result<GitStatus, String> {
         }
     }
     st.conflicted = conflicted.into_iter().collect();
+    if st.upstream.is_some() {
+        st.upstream_sha = rev_parse_opt(root, "@{u}").await;
+    }
 
     if let Ok(rem) = run_git(root, &sv(&["remote"])).await {
         let remotes: Vec<String> = rem
@@ -413,6 +482,7 @@ pub async fn git_status(root: String) -> Result<GitStatus, String> {
 #[tauri::command]
 pub async fn git_fetch(root: String) -> Result<GitOpResult, String> {
     let path = Path::new(&root);
+    let _lock = crate::state::shared_git_locks().acquire(path).await;
     let remotes = run_git(path, &sv(&["remote"])).await?;
     if remotes.stdout.trim().is_empty() {
         return Ok(GitOpResult {
@@ -438,6 +508,7 @@ pub async fn git_fetch(root: String) -> Result<GitOpResult, String> {
 #[tauri::command]
 pub async fn git_pull(root: String, mode: String) -> Result<GitOpResult, String> {
     let path = Path::new(&root);
+    let _lock = crate::state::shared_git_locks().acquire(path).await;
     let args = if mode == "rebase" {
         sv(&["pull", "--rebase"])
     } else {
@@ -494,6 +565,17 @@ pub async fn git_commit(
     amend: Option<bool>,
 ) -> Result<GitOpResult, String> {
     let path = Path::new(&root);
+    let _lock = crate::state::shared_git_locks().acquire(path).await;
+    commit_impl(path, message, paths, stage_all, amend).await
+}
+
+async fn commit_impl(
+    path: &Path,
+    message: String,
+    paths: Option<Vec<String>>,
+    stage_all: bool,
+    amend: Option<bool>,
+) -> Result<GitOpResult, String> {
     let message = message.trim().to_string();
     if message.is_empty() {
         return Ok(GitOpResult {
@@ -666,7 +748,9 @@ async fn push_impl(path: &Path) -> Result<GitOpResult, String> {
 
 #[tauri::command]
 pub async fn git_push(root: String) -> Result<GitOpResult, String> {
-    push_impl(Path::new(&root)).await
+    let path = Path::new(&root);
+    let _lock = crate::state::shared_git_locks().acquire(path).await;
+    push_impl(path).await
 }
 
 #[tauri::command]
@@ -677,11 +761,12 @@ pub async fn git_commit_and_push(
     stage_all: bool,
     amend: Option<bool>,
 ) -> Result<GitOpResult, String> {
-    let commit = git_commit(root.clone(), message, paths, stage_all, amend).await?;
+    let path = Path::new(&root);
+    let _lock = crate::state::shared_git_locks().acquire(path).await;
+    let commit = commit_impl(path, message, paths, stage_all, amend).await?;
     if !commit.ok {
         return Ok(commit);
     }
-    let path = Path::new(&root);
     let mut push = push_impl(path).await?;
     let mut output = commit.output;
     if !output.ends_with('\n') {
@@ -714,8 +799,20 @@ pub struct DiscardItem {
 }
 
 #[tauri::command]
-pub async fn git_discard(root: String, items: Vec<DiscardItem>) -> Result<GitOpResult, String> {
+pub async fn git_discard(
+    root: String,
+    items: Vec<DiscardItem>,
+    expected: Option<RepoSnapshot>,
+) -> Result<GitOpResult, String> {
     let path = Path::new(&root);
+    let _lock = crate::state::shared_git_locks().acquire(path).await;
+    if let Some(msg) = check_snapshot(path, expected.as_ref()).await? {
+        return Ok(GitOpResult {
+            ok: false,
+            message: Some(msg),
+            ..Default::default()
+        });
+    }
     let mut log = String::new();
     let mut all_ok = true;
     for item in items {
@@ -791,6 +888,7 @@ fn is_safe_ref_input(target: &str) -> bool {
 #[tauri::command]
 pub async fn git_checkout(root: String, target: String, remote: Option<bool>) -> Result<GitOpResult, String> {
     let path = Path::new(&root);
+    let _lock = crate::state::shared_git_locks().acquire(path).await;
     let target = target.trim().to_string();
     if !is_safe_ref_input(&target) {
         return Err(format!("无效的分支或修订名称: {}", target));
@@ -836,6 +934,7 @@ pub async fn git_create_branch(
     checkout: Option<bool>,
 ) -> Result<GitOpResult, String> {
     let path = Path::new(&root);
+    let _lock = crate::state::shared_git_locks().acquire(path).await;
     let name = name.trim().to_string();
     if name.is_empty() || name.starts_with('-') {
         return Err("请输入有效的分支名称".to_string());
@@ -874,6 +973,7 @@ pub async fn git_delete_branch(
     force: Option<bool>,
 ) -> Result<GitOpResult, String> {
     let path = Path::new(&root);
+    let _lock = crate::state::shared_git_locks().acquire(path).await;
     let name = name.trim().to_string();
     if !is_safe_ref_input(&name) {
         return Err(format!("无效的分支名称: {}", name));
@@ -921,8 +1021,19 @@ async fn abort_operation(path: &Path, log: &mut String) -> Result<bool, String> 
 }
 
 #[tauri::command]
-pub async fn git_resolve_take_remote(root: String) -> Result<GitOpResult, String> {
+pub async fn git_resolve_take_remote(
+    root: String,
+    expected: Option<RepoSnapshot>,
+) -> Result<GitOpResult, String> {
     let path = Path::new(&root);
+    let _lock = crate::state::shared_git_locks().acquire(path).await;
+    if let Some(msg) = check_snapshot(path, expected.as_ref()).await? {
+        return Ok(GitOpResult {
+            ok: false,
+            message: Some(msg),
+            ..Default::default()
+        });
+    }
     let mut log = String::new();
 
     if !abort_operation(path, &mut log).await? {
@@ -1069,8 +1180,20 @@ fn combine_log(log: &str, out: &GitOut) -> String {
 }
 
 #[tauri::command]
-pub async fn git_resolve_take_local(root: String) -> Result<GitOpResult, String> {
+pub async fn git_resolve_take_local(
+    root: String,
+    expected: Option<RepoSnapshot>,
+    expected_remote_sha: Option<String>,
+) -> Result<GitOpResult, String> {
     let path = Path::new(&root);
+    let _lock = crate::state::shared_git_locks().acquire(path).await;
+    if let Some(msg) = check_snapshot(path, expected.as_ref()).await? {
+        return Ok(GitOpResult {
+            ok: false,
+            message: Some(msg),
+            ..Default::default()
+        });
+    }
     let mut log = String::new();
 
     if !abort_operation(path, &mut log).await? {
@@ -1099,10 +1222,81 @@ pub async fn git_resolve_take_local(root: String) -> Result<GitOpResult, String>
     .await?;
     let has_upstream = up_out.success && !up_out.stdout.trim().is_empty();
 
-    let args: Vec<String> = if has_upstream {
-        sv(&["push", "--force-with-lease"])
+    let (remote_ref, expected_sha) = if has_upstream {
+        let merge_cfg = run_git(
+            path,
+            &sv(&["config", "--get", &format!("branch.{}.merge", branch)]),
+        )
+        .await?;
+        let cfg_ref = merge_cfg.stdout.trim().to_string();
+        let remote_ref = if merge_cfg.success && cfg_ref.starts_with("refs/") {
+            cfg_ref
+        } else {
+            format!("refs/heads/{}", branch)
+        };
+        let sha = match expected_remote_sha
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(s) => s.to_string(),
+            None => match rev_parse_opt(path, "@{u}").await {
+                Some(s) => s,
+                None => {
+                    return Ok(GitOpResult {
+                        ok: false,
+                        output: log,
+                        message: Some(
+                            "无法确定远端跟踪分支的提交，请先 Fetch 后再重试".to_string(),
+                        ),
+                        ..Default::default()
+                    });
+                }
+            },
+        };
+        (remote_ref, sha)
     } else {
-        sv(&["push", "--force-with-lease", "-u", "origin", &branch])
+        let remotes_out = run_git(path, &sv(&["remote"])).await?;
+        let remotes: Vec<String> = remotes_out
+            .stdout
+            .lines()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect();
+        if !remotes.iter().any(|r| r == "origin") {
+            return Ok(GitOpResult {
+                ok: false,
+                output: combined(&remotes_out),
+                message: Some("当前分支未设置上游分支，且仓库没有名为 origin 的远程".to_string()),
+                ..Default::default()
+            });
+        }
+        let tracking = format!("refs/remotes/origin/{}", branch);
+        let sha = match expected_remote_sha
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(s) => s.to_string(),
+            None => rev_parse_opt(path, &tracking).await.unwrap_or_default(),
+        };
+        (format!("refs/heads/{}", branch), sha)
+    };
+
+    if !expected_sha.is_empty() && !is_valid_sha(&expected_sha) {
+        return Err(format!("无效的预期远端提交: {}", expected_sha));
+    }
+    let lease = format!("--force-with-lease={}:{}", remote_ref, expected_sha);
+    let args: Vec<String> = if has_upstream {
+        vec!["push".to_string(), lease]
+    } else {
+        vec![
+            "push".to_string(),
+            lease,
+            "-u".to_string(),
+            "origin".to_string(),
+            branch.clone(),
+        ]
     };
     let out = run_git(path, &args).await?;
     let lower = combined(&out).to_ascii_lowercase();

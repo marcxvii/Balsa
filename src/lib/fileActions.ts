@@ -12,6 +12,10 @@ export function normalizePath(p: string): string {
   return isWindows ? s.toLowerCase() : s;
 }
 
+export function isMarkdownPath(path: string): boolean {
+  return /\.(md|markdown|mdx|mdown|mkd)$/i.test(path);
+}
+
 export function basename(p: string): string {
   const parts = p.replace(/\\/g, "/").split("/");
   return parts[parts.length - 1] || p;
@@ -173,7 +177,7 @@ export async function saveTab(tabId: string, force = false): Promise<boolean> {
     markEditorTabDirty(tabId, stillDirty);
     getState().toast(`已保存 ${tab.title}`, "success");
     if (getState().tsAuto && shouldRerunTscForPath(tab.path)) {
-      scheduleTscCheck(700);
+      scheduleTscCheck(2500);
     }
     return true;
   } catch (e) {

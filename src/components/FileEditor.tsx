@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { openSearchPanel } from "@codemirror/search";
 import { Transaction } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
@@ -29,6 +29,7 @@ import {
   acceptExternalVersion,
   basename,
   dismissExternalChange,
+  isMarkdownPath,
   normalizePath,
   reloadTabFromDisk,
   saveTab,
@@ -37,7 +38,8 @@ import {
 import { getState, useApp, type EditorTab } from "../lib/store";
 import { terminalManager } from "../lib/terminals";
 import type { PackageInfo } from "../types";
-import { isMarkdownPath, MarkdownPreview } from "./MarkdownPreview";
+
+const MarkdownPreview = lazy(() => import("./MarkdownPreview").then((m) => ({ default: m.MarkdownPreview })));
 
 function jumpTo(view: EditorView, lineNo: number, column: number | null) {
   const line = Math.min(view.state.doc.lines, Math.max(1, lineNo));
@@ -649,7 +651,15 @@ export function FileEditor({ tab, detached }: { tab: EditorTab | null; detached:
             </div>
           </div>
         )}
-        {tab && preview && <MarkdownPreview path={path} content={tab.content} />}
+        {tab && preview && (
+          <Suspense
+            fallback={
+              <div className="flex flex-1 items-center justify-center text-[12px] text-muted">正在加载 Markdown 预览…</div>
+            }
+          >
+            <MarkdownPreview path={path} content={tab.content} />
+          </Suspense>
+        )}
       </div>
       {tab && (
         <div className="flex h-7 shrink-0 items-center gap-2 border-t border-border bg-panel px-2.5 text-[11.5px] text-muted select-none">

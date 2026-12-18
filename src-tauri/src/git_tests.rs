@@ -256,6 +256,7 @@ async fn amend_and_discard_restore_worktree() {
                 untracked: true,
             },
         ],
+        None,
     )
     .await
     .unwrap();
@@ -283,6 +284,7 @@ async fn amend_and_discard_restore_worktree() {
                 untracked: false,
             },
         ],
+        None,
     )
     .await
     .unwrap();
@@ -320,6 +322,7 @@ async fn amend_and_discard_restore_worktree() {
             orig_path: renamed.orig_path.clone(),
             untracked: false,
         }],
+        None,
     )
     .await
     .unwrap();
@@ -480,7 +483,7 @@ async fn merge_conflict_detected_and_take_remote_resets() {
     assert!(cf.conflicted);
     write(&fx.local, "dirty-untracked.txt", "dirty\n");
 
-    let res = git_resolve_take_remote(local.clone()).await.unwrap();
+    let res = git_resolve_take_remote(local.clone(), None).await.unwrap();
     assert!(res.ok, "{}", res.output);
     assert_eq!(read(&fx.local, "conflict.txt"), "remote\n");
     let st = git_status(local.clone()).await.unwrap();
@@ -520,7 +523,7 @@ async fn take_local_force_with_lease_and_stale_rejection() {
     );
     let pull = git_pull(local.clone(), "merge".into()).await.unwrap();
     assert!(pull.conflict, "{}", pull.output);
-    let res = git_resolve_take_local(local.clone()).await.unwrap();
+    let res = git_resolve_take_local(local.clone(), None, None).await.unwrap();
     assert!(res.ok, "{}", res.output);
     assert!(!res.lease_rejected);
     assert_eq!(
@@ -542,7 +545,7 @@ async fn take_local_force_with_lease_and_stale_rejection() {
             .unwrap()
             .ok
     );
-    let res = git_resolve_take_local(local.clone()).await.unwrap();
+    let res = git_resolve_take_local(local.clone(), None, None).await.unwrap();
     assert!(!res.ok);
     assert!(res.lease_rejected, "output: {}", res.output);
     assert_eq!(
@@ -552,7 +555,7 @@ async fn take_local_force_with_lease_and_stale_rejection() {
 
     // fetch and re-confirm -> overwrite remote with local
     assert!(git_fetch(local.clone()).await.unwrap().ok);
-    let res = git_resolve_take_local(local.clone()).await.unwrap();
+    let res = git_resolve_take_local(local.clone(), None, None).await.unwrap();
     assert!(res.ok, "{}", res.output);
     assert_eq!(
         git(&fx.local, &["rev-parse", "HEAD"]).trim(),
@@ -593,7 +596,7 @@ async fn rebase_conflict_detected_and_take_remote_aborts() {
     let st = git_status(local.clone()).await.unwrap();
     assert_eq!(st.operation.as_deref(), Some("rebase"));
 
-    let res = git_resolve_take_remote(local.clone()).await.unwrap();
+    let res = git_resolve_take_remote(local.clone(), None).await.unwrap();
     assert!(res.ok, "{}", res.output);
     assert_eq!(read(&fx.local, "f.txt"), "remote\n");
     assert_eq!(git_status(local.clone()).await.unwrap().operation, None);
@@ -738,6 +741,7 @@ async fn log_filters_diffs_and_clean_pull_modes() {
                 orig_path: None,
                 untracked: true,
             }],
+            None,
         )
         .await
         .unwrap()
@@ -820,4 +824,277 @@ async fn log_filters_diffs_and_clean_pull_modes() {
         log3[0].parents[0],
         git(&fx.local, &["rev-parse", "origin/main"]).trim()
     );
+}
+
+fn snapshot_of(st: &GitStatus) -> RepoSnapshot {
+    RepoSnapshot {
+        head: st.head.clone(),
+        upstream: st.upstream.clone(),
+        operation: st.operation.clone(),
+        conflicted: st.conflicted.clone(),
+    }
+}
+
+#[tokio::test]
+async fn worktree_detects_merge_conflict_operation() {
+    let fx = fixture("worktree");
+    let local = root_str(&fx.local);
+    write(&fx.local, "shared.txt", "base\n");
+    assert!(
+        git_commit(local.clone(), "base".into(), None, true, None)
+            .await
+            .unwrap()
+            .ok
+    );
+
+    let wt = fx.sb.path("linked-wt");
+    let wt_s = root_str(&wt);
+    git(&fx.local, &["worktree", "add", "-b", "wt-branch", &wt_s]);
+
+    write(&fx.local, "shared.txt", "main-change\n");
+    assert!(
+        git_commit(local.clone(), "main change".into(), None, true, None)
+            .await
+            .unwrap()
+            .ok
+    );
+    write(&wt, "shared.txt", "wt-change\n");
+    assert!(
+        git_commit(wt_s.clone(), "wt change".into(), None, true, None)
+            .await
+            .unwrap()
+            .ok
+    );
+
+    let out = Command::new("git")
+        .current_dir(&wt)
+        .args(["merge", "main"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+
+    let st = git_status(wt_s.clone()).await.unwrap();
+    assert_eq!(st.branch.as_deref(), Some("wt-branch"));
+    assert_eq!(st.operation.as_deref(), Some("merge"));
+    assert_eq!(st.conflicted, vec!["shared.txt".to_string()]);
+    assert!(st.head.is_some());
+
+    let main_st = git_status(local.clone()).await.unwrap();
+    assert_eq!(main_st.operation, None);
+
+    let snap = snapshot_of(&st);
+    let res = git_resolve_take_local(wt_s.clone(), Some(snap), None)
+        .await
+        .unwrap();
+    assert!(res.ok, "{}", res.output);
+    let st = git_status(wt_s.clone()).await.unwrap();
+    assert_eq!(st.operation, None);
+    assert!(st.conflicted.is_empty());
+    assert_eq!(read(&wt, "shared.txt"), "wt-change\n");
+    assert_eq!(
+        git(&fx.remote, &["rev-parse", "refs/heads/wt-branch"]).trim(),
+        git(&wt, &["rev-parse", "HEAD"]).trim()
+    );
+}
+
+#[tokio::test]
+async fn explicit_lease_rejects_stale_remote_even_after_fetch() {
+    let fx = fixture("explicit-lease");
+    let local = root_str(&fx.local);
+    write(&fx.local, "f.txt", "base\n");
+    assert!(
+        git_commit(local.clone(), "base".into(), None, true, None)
+            .await
+            .unwrap()
+            .ok
+    );
+    assert!(git_push(local.clone()).await.unwrap().ok);
+    let other = fx.clone_remote("other");
+
+    write(&other, "f.txt", "remote1\n");
+    commit_all(&other, "remote1");
+    git(&other, &["push"]);
+    assert!(git_fetch(local.clone()).await.unwrap().ok);
+    write(&fx.local, "f.txt", "local1\n");
+    assert!(
+        git_commit(local.clone(), "local1".into(), None, true, None)
+            .await
+            .unwrap()
+            .ok
+    );
+    let pull = git_pull(local.clone(), "merge".into()).await.unwrap();
+    assert!(pull.conflict, "{}", pull.output);
+
+    let st = git_status(local.clone()).await.unwrap();
+    let snap = snapshot_of(&st);
+    let confirmed_remote_sha = st.upstream_sha.clone().expect("upstream sha");
+
+    // Remote advances after confirmation (no local fetch yet): explicit lease rejects.
+    git(&other, &["fetch", "origin"]);
+    git(&other, &["reset", "--hard", "origin/main"]);
+    write(&other, "f.txt", "remote2\n");
+    commit_all(&other, "remote2");
+    git(&other, &["push"]);
+
+    let res = git_resolve_take_local(
+        local.clone(),
+        Some(snap.clone()),
+        Some(confirmed_remote_sha.clone()),
+    )
+    .await
+    .unwrap();
+    assert!(!res.ok);
+    assert!(res.lease_rejected, "output: {}", res.output);
+    assert_eq!(
+        git(&fx.remote, &["rev-parse", "refs/heads/main"]).trim(),
+        git(&other, &["rev-parse", "HEAD"]).trim()
+    );
+
+    // A background fetch updates the local tracking ref, but the explicit
+    // confirmation-time SHA still guards the push instead of silently passing.
+    // Recreate the same conflict against the refreshed remote state.
+    assert!(git_fetch(local.clone()).await.unwrap().ok);
+    let out = Command::new("git")
+        .current_dir(&fx.local)
+        .args(["merge", "origin/main"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let recreated = git_status(local.clone()).await.unwrap();
+    assert_eq!(recreated.operation.as_deref(), Some("merge"));
+    assert_eq!(snapshot_of(&recreated).head, snap.head);
+    assert_eq!(snapshot_of(&recreated).upstream, snap.upstream);
+    assert_eq!(snapshot_of(&recreated).conflicted, snap.conflicted);
+
+    let res = git_resolve_take_local(
+        local.clone(),
+        Some(snap.clone()),
+        Some(confirmed_remote_sha.clone()),
+    )
+    .await
+    .unwrap();
+    assert!(!res.ok);
+    assert!(res.lease_rejected, "output: {}", res.output);
+    assert_eq!(
+        git(&fx.remote, &["rev-parse", "refs/heads/main"]).trim(),
+        git(&other, &["rev-parse", "HEAD"]).trim()
+    );
+
+    // Re-confirming with the refreshed tracking SHA succeeds.
+    let st = git_status(local.clone()).await.unwrap();
+    let fresh_snap = snapshot_of(&st);
+    let fresh_remote_sha = st.upstream_sha.clone().unwrap();
+    assert_ne!(fresh_remote_sha, confirmed_remote_sha);
+    let res = git_resolve_take_local(local.clone(), Some(fresh_snap), Some(fresh_remote_sha))
+        .await
+        .unwrap();
+    assert!(res.ok, "{}", res.output);
+    assert_eq!(
+        git(&fx.local, &["rev-parse", "HEAD"]).trim(),
+        git(&fx.remote, &["rev-parse", "refs/heads/main"]).trim()
+    );
+    assert_eq!(read(&fx.local, "f.txt"), "local1\n");
+}
+
+#[tokio::test]
+async fn stale_snapshot_rejects_take_remote_and_take_local() {
+    let fx = fixture("snapshot-resolve");
+    let local = root_str(&fx.local);
+    write(&fx.local, "conflict.txt", "base\n");
+    assert!(
+        git_commit(local.clone(), "base".into(), None, true, None)
+            .await
+            .unwrap()
+            .ok
+    );
+    assert!(git_push(local.clone()).await.unwrap().ok);
+    let other = fx.clone_remote("other");
+    write(&other, "conflict.txt", "remote\n");
+    commit_all(&other, "remote change");
+    git(&other, &["push"]);
+    write(&fx.local, "conflict.txt", "local\n");
+    assert!(
+        git_commit(local.clone(), "local change".into(), None, true, None)
+            .await
+            .unwrap()
+            .ok
+    );
+    let pull = git_pull(local.clone(), "merge".into()).await.unwrap();
+    assert!(pull.conflict, "{}", pull.output);
+
+    let st = git_status(local.clone()).await.unwrap();
+    let stale = snapshot_of(&st);
+    let local_head = st.head.clone().unwrap();
+
+    // External agent aborts the merge before the user's confirmation executes.
+    git(&fx.local, &["merge", "--abort"]);
+
+    let res = git_resolve_take_remote(local.clone(), Some(stale.clone()))
+        .await
+        .unwrap();
+    assert!(!res.ok);
+    assert!(
+        res.message.as_deref().unwrap_or("").contains("已发生变化"),
+        "message: {:?}",
+        res.message
+    );
+    assert_eq!(
+        git(&fx.local, &["rev-parse", "HEAD"]).trim(),
+        local_head,
+        "take_remote must not reset when snapshot is stale"
+    );
+    assert_eq!(read(&fx.local, "conflict.txt"), "local\n");
+
+    let res = git_resolve_take_local(local.clone(), Some(stale), None)
+        .await
+        .unwrap();
+    assert!(!res.ok);
+    assert!(
+        res.message.as_deref().unwrap_or("").contains("已发生变化"),
+        "message: {:?}",
+        res.message
+    );
+    assert_eq!(
+        git(&fx.remote, &["rev-parse", "refs/heads/main"]).trim(),
+        git(&other, &["rev-parse", "HEAD"]).trim(),
+        "take_local must not force-push when snapshot is stale"
+    );
+}
+
+#[tokio::test]
+async fn stale_snapshot_rejects_discard() {
+    let fx = fixture("snapshot-discard");
+    let local = root_str(&fx.local);
+    write(&fx.local, "tracked.txt", "base\n");
+    assert!(
+        git_commit(local.clone(), "base".into(), None, true, None)
+            .await
+            .unwrap()
+            .ok
+    );
+    write(&fx.local, "tracked.txt", "local edit\n");
+    let st = git_status(local.clone()).await.unwrap();
+    let stale = snapshot_of(&st);
+
+    // External agent commits the worktree change, so HEAD moves.
+    commit_all(&fx.local, "external commit");
+
+    let res = git_discard(
+        local.clone(),
+        vec![DiscardItem {
+            path: "tracked.txt".into(),
+            orig_path: None,
+            untracked: false,
+        }],
+        Some(stale),
+    )
+    .await
+    .unwrap();
+    assert!(!res.ok);
+    assert!(
+        res.message.as_deref().unwrap_or("").contains("已发生变化"),
+        "message: {:?}",
+        res.message
+    );
+    assert_eq!(read(&fx.local, "tracked.txt"), "local edit\n");
 }

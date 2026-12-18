@@ -77,7 +77,7 @@ cargo test --manifest-path src-tauri/Cargo.toml
   - 解除编辑期高频写入 Zustand：不再每 140ms 把整份 `doc.toString()` 写入全局 `tabs` 数组（编辑态仅维护轻量的 `dirty` 标记，保存/切换预览/关闭前按需从 `EditorView` 读取全文），光标位置改为轻量局部/节流更新
   - PTY 端到端背压：`pty.rs` 引入有界缓冲队列（防止 reader 无限 `extend_from_slice`），结合 `terminals.ts` 的 `term.write(data, callback)` 消费确认调节读取节奏，并对未挂载前的 `pendingOut` 设容量上限
   - Windows 进程树绑定：`pty.rs`（及 `tsc.rs` 如适用）在 Windows 上接入 Win32 Job Object（`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`），保留 `taskkill /T /F` 作为兜底，确保应用异常崩溃也不留孤儿进程
-- [ ] **M3 · Git 安全加固 + 启动与按需加载收敛**：
+- [x] **M3 · Git 安全加固 + 启动与按需加载收敛**：
   - `git.rs` 增加按仓库粒度的异步写操作互斥锁（`tokio::sync::Mutex`），防止应用内部并发写冲突
   - `git.rs` 的 `detect_operation` 改用 `git rev-parse --git-path` 兼容 Git Worktree
   - `git_resolve_take_local` 改用显式绑定远端 SHA 的 `--force-with-lease=<ref>:<expected-sha>`；破坏性操作（`git_resolve_take_remote`、`git_resolve_take_local`、`git_discard`）前重新校验 HEAD/upstream/冲突状态并在 `git_tests.rs` 补齐单测

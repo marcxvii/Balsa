@@ -3,7 +3,7 @@ import { basename, normalizePath, openDiffTab, refreshLoadedDirs, reloadOpenTabs
 import { refreshPackages } from "./packagesActions";
 import { closedConflict, closedPushDialog, getState, type ConflictState, type PushDialogState } from "./store";
 import { runTscCheck } from "./tscActions";
-import type { CommitFile, CommitInfo, GitFile, GitOpResult, GitStatus } from "../types";
+import type { CommitFile, CommitInfo, GitFile, GitOpResult, GitStatus, RepoSnapshot } from "../types";
 
 const LOG_PAGE = 200;
 let gitReqSeq = 0;
@@ -247,18 +247,35 @@ export async function confirmPushDialog(): Promise<void> {
 
 // ---------- Discard / branches ----------
 
+function snapshotOf(st: GitStatus): RepoSnapshot {
+  return {
+    head: st.head,
+    upstream: st.upstream,
+    operation: st.operation,
+    conflicted: st.conflicted,
+  };
+}
+
 export async function doDiscard(files: GitFile[]): Promise<void> {
   const s = getState();
   const root = s.projectRoot;
   if (!root || s.gitBusy || files.length === 0) return;
+  let expected: RepoSnapshot | null = null;
+  try {
+    expected = snapshotOf(await api.gitStatus(root));
+  } catch {
+    expected = null;
+  }
   const untrackedCount = files.filter((f) => f.untracked).length;
   const names = files.slice(0, 8).map((f) => f.path);
   const more = files.length > 8 ? `\n… 等共 ${files.length} 个文件` : "";
   const ok = await getState().confirmAction({
     title: "撤销更改？",
-    message: `将丢弃以下文件的工作区修改，且无法通过 Git 恢复：\n${names.join("\n")}${more}${
+    message: `将丢弃以下文件的工作区修改，未提交内容无法通过 Git 恢复，如需保留请先自行备份：\n${names.join(
+      "\n",
+    )}${more}${
       untrackedCount > 0 ? `\n其中 ${untrackedCount} 个未跟踪文件会从磁盘删除。` : ""
-    }`,
+    }\n若确认后仓库状态被外部工具改变，本次操作会被拒绝并要求重新确认。`,
     confirmLabel: "撤销更改",
     danger: true,
   });
@@ -268,6 +285,7 @@ export async function doDiscard(files: GitFile[]): Promise<void> {
     const res = await api.gitDiscard(
       root,
       files.map((f) => ({ path: f.path, origPath: f.orig_path, untracked: f.untracked })),
+      expected,
     );
     setOutput("撤销更改", res);
     await refreshGit();
@@ -397,7 +415,14 @@ export function patchConflict(partial: Partial<ConflictState>): void {
 }
 
 export function openConflictDialog(partial: Partial<ConflictState> & Pick<ConflictState, "reason" | "message">): void {
-  getState().patch({ conflict: { ...closedConflict, open: true, ...partial } });
+  const st = getState().gitStatus;
+  const snapshot =
+    partial.snapshot !== undefined ? partial.snapshot : st ? snapshotOf(st) : null;
+  const expectedRemoteSha =
+    partial.expectedRemoteSha !== undefined ? partial.expectedRemoteSha : (st?.upstream_sha ?? null);
+  getState().patch({
+    conflict: { ...closedConflict, open: true, ...partial, snapshot, expectedRemoteSha },
+  });
 }
 
 function describeOperation(st: GitStatus): string {
@@ -439,6 +464,7 @@ export async function executeTakeRemote(): Promise<void> {
   const s = getState();
   const root = s.projectRoot;
   if (!root || s.conflict.busy) return;
+  const expected = s.conflict.snapshot;
   patchConflict({
     busy: true,
     busyLabel: "正在中止进行中的操作、Fetch 并重置本地分支…",
@@ -446,7 +472,7 @@ export async function executeTakeRemote(): Promise<void> {
     resultOk: null,
   });
   try {
-    const res = await api.gitResolveTakeRemote(root);
+    const res = await api.gitResolveTakeRemote(root, expected);
     setOutput("用远程文件全盘覆盖本地", res);
     if (res.ok) {
       getState().patch({ conflict: { ...closedConflict } });
@@ -459,15 +485,18 @@ export async function executeTakeRemote(): Promise<void> {
       if (getState().tsAuto) void runTscCheck();
       showOutputTab();
     } else {
+      const st = await refreshGit();
       patchConflict({
         busy: false,
         resultOk: false,
         resultOutput: res.output || res.message || "操作失败",
         message: res.message || getState().conflict.message,
+        snapshot: st ? snapshotOf(st) : expected,
+        expectedRemoteSha: st ? st.upstream_sha : getState().conflict.expectedRemoteSha,
+        files: st?.conflicted ?? getState().conflict.files,
       });
       showOutputTab();
       getState().toast(res.message || "用远程覆盖本地失败", "error");
-      await refreshGit();
     }
   } catch (e) {
     patchConflict({ busy: false, resultOk: false, resultOutput: String(e) });
@@ -479,6 +508,8 @@ export async function executeTakeLocal(): Promise<void> {
   const s = getState();
   const root = s.projectRoot;
   if (!root || s.conflict.busy) return;
+  const expected = s.conflict.snapshot;
+  const expectedRemoteSha = s.conflict.expectedRemoteSha;
   patchConflict({
     busy: true,
     busyLabel: "正在中止进行中的操作并执行 git push --force-with-lease…",
@@ -486,9 +517,9 @@ export async function executeTakeLocal(): Promise<void> {
     resultOk: null,
   });
   try {
-    const res = await api.gitResolveTakeLocal(root);
+    const res = await api.gitResolveTakeLocal(root, expected, expectedRemoteSha);
     setOutput("用本地文件全盘覆盖远程", res);
-    await refreshGit();
+    const st = await refreshGit();
     if (res.ok) {
       getState().patch({ conflict: { ...closedConflict } });
       getState().toast(res.message || "已用本地提交覆盖远端分支", "success");
@@ -501,6 +532,8 @@ export async function executeTakeLocal(): Promise<void> {
         resultOk: false,
         resultOutput: res.output || res.message || "",
         message: res.message || "远端分支已有新提交，--force-with-lease 被拒绝。",
+        snapshot: st ? snapshotOf(st) : expected,
+        expectedRemoteSha: st ? st.upstream_sha : expectedRemoteSha,
       });
       showOutputTab();
       getState().toast("--force-with-lease 被拒绝：请先 Fetch 核对远端差异", "error");
@@ -510,6 +543,9 @@ export async function executeTakeLocal(): Promise<void> {
         resultOk: false,
         resultOutput: res.output || res.message || "操作失败",
         message: res.message || getState().conflict.message,
+        snapshot: st ? snapshotOf(st) : expected,
+        expectedRemoteSha: st ? st.upstream_sha : expectedRemoteSha,
+        files: st?.conflicted ?? getState().conflict.files,
       });
       showOutputTab();
       getState().toast(res.message || "用本地覆盖远程失败", "error");
@@ -537,6 +573,8 @@ export async function conflictFetchAgain(): Promise<void> {
         resultOk: null,
         files: st?.conflicted ?? [],
         message: "已完成 Fetch。请先核对远端新提交与本地差异，再决定是否重新确认覆盖。",
+        snapshot: st ? snapshotOf(st) : getState().conflict.snapshot,
+        expectedRemoteSha: st ? st.upstream_sha : null,
       });
       getState().toast("Fetch 完成，请核对后重新选择", "success");
     } else {
@@ -545,6 +583,8 @@ export async function conflictFetchAgain(): Promise<void> {
         step: "lease-rejected",
         resultOk: false,
         resultOutput: res.output || res.message || "Fetch 失败",
+        snapshot: st ? snapshotOf(st) : getState().conflict.snapshot,
+        expectedRemoteSha: st ? st.upstream_sha : getState().conflict.expectedRemoteSha,
       });
       showOutputTab();
       getState().toast("Fetch 失败，请查看原始输出", "error");

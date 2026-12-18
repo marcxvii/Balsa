@@ -68,6 +68,15 @@ export interface GitStatus {
   remote_name: string | null;
   files: GitFile[];
   conflicted: string[];
+  head: string | null;
+  upstream_sha: string | null;
+}
+
+export interface RepoSnapshot {
+  head: string | null;
+  upstream: string | null;
+  operation: GitOperation;
+  conflicted: string[];
 }
 
 export interface GitOpResult {

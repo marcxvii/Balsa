@@ -18,9 +18,9 @@ import {
 import { useApp, type ConflictState } from "../lib/store";
 
 const WARN_REMOTE =
-  "将中止当前合并/变基状态（如有），把当前分支重置为远端版本，丢失所有未提交改动及未推送的本地提交。";
+  "将中止当前合并/变基状态（如有），把当前分支重置为远端版本，丢失所有未提交改动及未推送的本地提交。已提交过的内容仍可通过 git reflog 找回；未提交的改动需自行提前备份；reset --hard 不会清除未跟踪文件。";
 const WARN_LOCAL =
-  "将中止当前合并/变基状态（如有），用当前本地分支提交强制覆盖远端分支。";
+  "将中止当前合并/变基状态（如有），用当前本地分支提交强制覆盖远端分支。强推只推送已提交内容，不会推送未提交文件；远端被覆盖的提交可通过 git reflog 找回，未提交的本地内容需自行备份。";
 
 function reasonLabel(reason: ConflictState["reason"]): string {
   switch (reason) {
@@ -164,7 +164,7 @@ export function ConflictDialog() {
                   </div>
                   <div className="mt-1.5 text-[12px] leading-relaxed text-primary">{WARN_LOCAL}</div>
                   <div className="mt-1 text-[11.5px] leading-relaxed text-muted">
-                    执行步骤：中止进行中的合并/变基（如有）→ git push --force-with-lease（绝不使用裸 --force）。若远端已有新提交会被拒绝，并提示先 Fetch 核对后再确认。
+                    执行步骤：中止进行中的合并/变基（如有）→ git push --force-with-lease=&lt;远端分支&gt;:&lt;确认时的远端 SHA&gt;（绝不使用裸 --force）。若远端已有新提交或后台 Fetch 改变了远端跟踪引用，推送会被拒绝并提示先 Fetch 核对后再确认。
                   </div>
                 </button>
 
@@ -218,7 +218,8 @@ export function ConflictDialog() {
               <div className="mt-3 text-[12px] leading-relaxed text-secondary">
                 即将执行：中止当前合并/变基/cherry-pick/revert（如有）→ <span className="font-mono">git fetch</span> →{" "}
                 <span className="font-mono">git reset --hard &lt;远端分支&gt;</span>。
-                所有未提交的改动以及尚未推送到远端的本地提交都会被丢弃，且无法通过 Git 恢复，请确认已不再需要这些内容。
+                所有未提交的改动以及尚未推送到远端的本地提交都会从工作区丢失（<span className="font-mono">reset --hard</span> 不会清除未跟踪文件）；已提交过的内容仍可通过{" "}
+                <span className="font-mono">git reflog</span> 找回，但未提交的改动需自行备份。若确认后仓库状态被外部工具改变，本次操作会被拒绝并要求重新确认。
               </div>
               {filesBox}
               {busyBox}
@@ -253,8 +254,9 @@ export function ConflictDialog() {
               </div>
               <div className="mt-3 text-[12px] leading-relaxed text-secondary">
                 即将执行：中止当前合并/变基（如有）→{" "}
-                <span className="font-mono">git push --force-with-lease</span>。
-                该命令只有在远端分支仍与本地记录的远端引用一致时才会覆盖；若远端已有新提交，推送会被拒绝并提示先 Fetch 核对，而不会使用裸 <span className="font-mono">--force</span>。
+                <span className="font-mono">git push --force-with-lease=&lt;远端分支&gt;:&lt;确认时的远端 SHA&gt;</span>。
+                该命令绑定确认时记录的远端跟踪分支提交，只推送已提交内容，不会推送未提交文件；若远端分支已有新提交，或后台 Fetch 已更新远端跟踪引用，推送会被拒绝并提示先 Fetch 核对，而不会使用裸 <span className="font-mono">--force</span>。远端被覆盖的提交可通过{" "}
+                <span className="font-mono">git reflog</span> 找回，未提交的本地内容需自行备份。若确认后仓库状态被外部工具改变，本次操作会被拒绝并要求重新确认。
               </div>
               {filesBox}
               {busyBox}
@@ -285,7 +287,7 @@ export function ConflictDialog() {
                 远端分支已有新提交，--force-with-lease 被拒绝
               </h3>
               <div className="mt-3 rounded-lg border border-warn/50 bg-warn-bg px-3.5 py-3 text-[12.5px] leading-relaxed text-primary selectable">
-                远端分支出现了本地尚未获取的新提交。为避免误覆盖他人的提交，请先 Fetch 并核对远端与本地差异（可结合底部 Git / 日志面板与提交历史），确认无误后再重新选择用本地覆盖远程。
+                远端分支出现了与确认时绑定的 SHA 不一致的新提交（可能是他人推送或后台 Fetch 更新了远端跟踪引用）。为避免误覆盖他人的提交，请先 Fetch 并核对远端与本地差异（可结合底部 Git / 日志面板与提交历史），确认无误后再重新选择用本地覆盖远程。
                 {conflict.message && conflict.message !== "" ? (
                   <div className="mt-2 text-[12px] text-secondary">{conflict.message}</div>
                 ) : null}

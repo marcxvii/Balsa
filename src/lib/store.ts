@@ -10,6 +10,7 @@ import type {
   GitBranches,
   GitStatus,
   PackageInfo,
+  RepoSnapshot,
   SearchResult,
   SearchPopupState,
   ShellInfo,
@@ -118,6 +119,8 @@ export interface ConflictState {
   busyLabel: string;
   resultOutput: string | null;
   resultOk: boolean | null;
+  snapshot: RepoSnapshot | null;
+  expectedRemoteSha: string | null;
 }
 
 export interface GitOutputState {
@@ -216,6 +219,8 @@ export const closedConflict: ConflictState = {
   busyLabel: "",
   resultOutput: null,
   resultOk: null,
+  snapshot: null,
+  expectedRemoteSha: null,
 };
 
 let toastSeq = 0;

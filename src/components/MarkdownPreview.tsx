@@ -4,10 +4,6 @@ import { useEffect, useMemo, useRef, type MouseEvent } from "react";
 import { dirname, openFile } from "../lib/fileActions";
 import { getState } from "../lib/store";
 
-export function isMarkdownPath(path: string): boolean {
-  return /\.(md|markdown|mdx|mdown|mkd)$/i.test(path);
-}
-
 function escapeHtml(text: string): string {
   return text
     .replace(/&/g, "&amp;")

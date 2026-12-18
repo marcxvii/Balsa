@@ -79,7 +79,7 @@ export function ProblemsPanel() {
           className="btn btn-xs"
           onClick={() => void runTscCheck()}
           disabled={tsChecking}
-          title="立即执行 tsc --noEmit --pretty false"
+          title="立即执行 TypeScript 检查（根 tsconfig 含 references 时使用 tsc -b --noEmit）"
         >
           {tsChecking ? <Loader2 size={11} className="spin" /> : <RefreshCw size={11} />}
           {tsChecking ? "检查中…" : "重新检查"}
@@ -90,8 +90,8 @@ export function ProblemsPanel() {
             取消
           </button>
         )}
-        {summary && !tsChecking && (
-          <span className={`flex items-center gap-1.5 ${summary.cls}`}>
+        {summary && (
+          <span className={`flex items-center gap-1.5 ${summary.cls} ${tsChecking ? "opacity-70" : ""}`}>
             {tsResult?.status === "ok" ? (
               <CircleCheck size={13} />
             ) : tsResult?.status === "missing" ? (
@@ -100,9 +100,16 @@ export function ProblemsPanel() {
               <CircleAlert size={13} />
             )}
             {summary.text}
+            {tsChecking && (
+              <span className="badge badge-muted h-[16px] px-1.5 text-[10px]">待更新</span>
+            )}
           </span>
         )}
-        {tsChecking && <span className="text-secondary">正在运行 tsc --noEmit --pretty false…</span>}
+        {tsChecking && (
+          <span className="text-secondary">
+            {tsResult ? "正在重新检查，以下保留上一次诊断（待更新）…" : "正在运行 TypeScript 检查…"}
+          </span>
+        )}
         {tsResult && !tsChecking && (
           <span className="ml-auto flex items-center gap-2 text-[10.5px] text-muted">
             <span className="badge badge-muted h-[16px] px-1.5 text-[10px]">
@@ -162,7 +169,7 @@ export function ProblemsPanel() {
                 onClick={() => setShowRaw((v) => !v)}
               >
                 {showRaw ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-                原始输出（tsc --noEmit --pretty false）
+                原始输出（tsc --noEmit，含 references 时使用 -b）
               </button>
               {showRaw && (
                 <pre className="mt-1 max-h-[180px] overflow-auto whitespace-pre-wrap rounded-md border border-border bg-editor p-2 font-mono text-[11px] leading-relaxed text-secondary selectable">
@@ -221,7 +228,7 @@ export function ProblemsPanel() {
             <div className="px-3 py-3 text-[12px] text-muted">
               尚未运行 TypeScript 检查。点击上方「重新检查」立即执行。
             </div>
-          ) : tsChecking && diagnostics.length === 0 ? (
+          ) : tsChecking && diagnostics.length === 0 && !tsResult ? (
             <div className="flex items-center gap-2 px-3 py-3 text-[12px] text-muted">
               <Loader2 size={13} className="spin" />
               正在检查 TypeScript 类型…
@@ -230,6 +237,12 @@ export function ProblemsPanel() {
             <div className="flex items-center gap-2 px-3 py-3 text-[12px] text-ok">
               <CircleCheck size={14} />
               没有发现 TypeScript 类型错误
+              {tsChecking && <span className="text-muted">（上一次结果，待更新）</span>}
+            </div>
+          ) : tsChecking && diagnostics.length === 0 && tsResult ? (
+            <div className="flex items-center gap-2 px-3 py-3 text-[12px] text-muted">
+              <Loader2 size={13} className="spin" />
+              正在检查 TypeScript 类型（上一次结果待更新）…
             </div>
           ) : diagnostics.length === 0 ? (
             <div className="px-3 py-3 text-[12px] text-muted">

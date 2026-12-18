@@ -64,6 +64,7 @@ pub fn run() {
             },
             search: search::SearchState::new(),
             launch_queue: Mutex::new(Vec::new()),
+            git_locks: state::shared_git_locks(),
         })
         .invoke_handler(tauri::generate_handler![
             fs_ops::list_dir,

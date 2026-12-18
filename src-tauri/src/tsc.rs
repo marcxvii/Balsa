@@ -217,6 +217,122 @@ fn find_tsc(root: &Path) -> (String, Option<String>) {
     ("none".to_string(), None)
 }
 
+fn strip_jsonc(input: &str) -> String {
+    let b = input.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(b.len());
+    let mut i = 0;
+    let mut in_str = false;
+    let mut esc = false;
+    while i < b.len() {
+        let c = b[i];
+        if in_str {
+            out.push(c);
+            if esc {
+                esc = false;
+            } else if c == b'\\' {
+                esc = true;
+            } else if c == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if c == b'"' {
+            in_str = true;
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        if c == b'/' && i + 1 < b.len() && b[i + 1] == b'/' {
+            i += 2;
+            while i < b.len() && b[i] != b'\n' && b[i] != b'\r' {
+                i += 1;
+            }
+            continue;
+        }
+        if c == b'/' && i + 1 < b.len() && b[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < b.len() && !(b[i] == b'*' && b[i + 1] == b'/') {
+                if b[i] == b'\n' {
+                    out.push(b'\n');
+                }
+                i += 1;
+            }
+            i = if i + 1 < b.len() { i + 2 } else { b.len() };
+            continue;
+        }
+        out.push(c);
+        i += 1;
+    }
+
+    let mut cleaned: Vec<u8> = Vec::with_capacity(out.len());
+    let mut i = 0;
+    let mut in_str = false;
+    let mut esc = false;
+    while i < out.len() {
+        let c = out[i];
+        if in_str {
+            cleaned.push(c);
+            if esc {
+                esc = false;
+            } else if c == b'\\' {
+                esc = true;
+            } else if c == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if c == b'"' {
+            in_str = true;
+            cleaned.push(c);
+            i += 1;
+            continue;
+        }
+        if c == b',' {
+            let mut k = i + 1;
+            while k < out.len() && matches!(out[k], b' ' | b'\t' | b'\r' | b'\n') {
+                k += 1;
+            }
+            if k < out.len() && (out[k] == b'}' || out[k] == b']') {
+                i += 1;
+                continue;
+            }
+        }
+        cleaned.push(c);
+        i += 1;
+    }
+    String::from_utf8_lossy(&cleaned).into_owned()
+}
+
+fn parse_jsonc(input: &str) -> Option<Value> {
+    serde_json::from_str::<Value>(input)
+        .ok()
+        .or_else(|| serde_json::from_str::<Value>(&strip_jsonc(input)).ok())
+}
+
+fn tsconfig_uses_references(root: &Path) -> bool {
+    let Ok(text) = fs::read_to_string(root.join("tsconfig.json")) else {
+        return false;
+    };
+    let Some(value) = parse_jsonc(&text) else {
+        return false;
+    };
+    value
+        .get("references")
+        .and_then(|v| v.as_array())
+        .map(|arr| !arr.is_empty())
+        .unwrap_or(false)
+}
+
+fn tsc_args(root: &Path) -> &'static [&'static str] {
+    if tsconfig_uses_references(root) {
+        &["-b", "--noEmit", "--pretty", "false"]
+    } else {
+        &["--noEmit", "--pretty", "false"]
+    }
+}
+
 fn normalize_diag_path(raw: &str, root: &Path) -> String {
     let p = raw.trim().replace('\\', "/");
     let root_s = root.to_string_lossy().replace('\\', "/");
@@ -331,7 +447,7 @@ pub async fn tsc_check(root: String, state: State<'_, AppState>) -> Result<TsChe
                 kill_pid_tree(old_pid);
             }
             let mut cmd = Command::new(&tsc_file);
-            cmd.args(["--noEmit", "--pretty", "false"])
+            cmd.args(tsc_args(&root_for_spawn))
                 .current_dir(&root_for_spawn)
                 .env("NO_COLOR", "1")
                 .env("FORCE_COLOR", "0")
@@ -453,5 +569,50 @@ mod tests {
         assert_eq!(diags[1].line, 3);
         assert_eq!(diags[2].file, "");
         assert_eq!(diags[2].code, "TS18003");
+    }
+
+    #[test]
+    fn jsonc_parser_handles_comments_trailing_commas_and_urls() {
+        let raw = r#"{
+            // line comment
+            "compilerOptions": { "target": "ES2020", },
+            /* block
+               comment */
+            "url": "https://example.com/a//b",
+            "references": [ { "path": "./packages/a" }, ],
+        }"#;
+        let value = parse_jsonc(raw).expect("valid jsonc");
+        assert_eq!(value["compilerOptions"]["target"], "ES2020");
+        assert_eq!(value["url"], "https://example.com/a//b");
+        assert_eq!(value["references"][0]["path"], "./packages/a");
+    }
+
+    #[test]
+    fn uses_build_mode_only_for_non_empty_references() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("balsa-tsc-test-{}-{}", std::process::id(), stamp));
+        fs::create_dir_all(&dir).unwrap();
+
+        fs::write(dir.join("tsconfig.json"), r#"{ "compilerOptions": { "strict": true } }"#).unwrap();
+        assert_eq!(tsc_args(&dir), ["--noEmit", "--pretty", "false"]);
+
+        fs::write(
+            dir.join("tsconfig.json"),
+            "// workspace root\n{ \"files\": [], \"references\": [], }\n",
+        )
+        .unwrap();
+        assert_eq!(tsc_args(&dir), ["--noEmit", "--pretty", "false"]);
+
+        fs::write(
+            dir.join("tsconfig.json"),
+            "{\n  // solution config\n  \"files\": [],\n  \"references\": [{ \"path\": \"./packages/a\" },],\n}\n",
+        )
+        .unwrap();
+        assert_eq!(tsc_args(&dir), ["-b", "--noEmit", "--pretty", "false"]);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

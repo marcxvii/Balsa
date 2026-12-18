@@ -1,7 +1,7 @@
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { api } from "./api";
 import { clearEditorCache } from "./cm";
-import { basename, ensureFileList, normalizePath, reloadTabFromDisk, scheduleTreeRefresh } from "./fileActions";
+import { basename, normalizePath, reloadTabFromDisk, scheduleTreeRefresh } from "./fileActions";
 import { invalidateGitRequests, resetGitState, scheduleGitRefresh } from "./gitActions";
 import { invalidatePackageRequests, refreshPackages } from "./packagesActions";
 import { terminalManager } from "./terminals";
@@ -89,7 +89,6 @@ export async function openProject(rawRoot: string): Promise<void> {
     if (getState().projectRoot === root) getState().toast(`文件监听启动失败: ${e}`, "error");
   });
   void ensureFsListener();
-  void ensureFileList(true);
   void refreshPackages();
   void scheduleGitRefresh(30);
   void loadShells();
@@ -175,7 +174,7 @@ function handleFsChanged(payload: { paths?: string[]; git?: boolean }): void {
 
   if (rels.length > 0) scheduleTreeRefresh();
   if (pkgChanged) void refreshPackages();
-  if (tscRelevant && getState().tsAuto) scheduleTscCheck(900);
+  if (tscRelevant && getState().tsAuto) scheduleTscCheck(2500);
   if (payload.git) scheduleGitRefresh(450);
   for (const id of reloadIds) void reloadTabFromDisk(id, false);
 }

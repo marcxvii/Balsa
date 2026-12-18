@@ -1,9 +1,11 @@
+import { lazy, Suspense } from "react";
 import { FileDiff, X } from "lucide-react";
 import { closeTab } from "../lib/fileActions";
 import { useApp, type EditorTab } from "../lib/store";
-import { DiffView } from "./DiffView";
 import { FileEditor } from "./FileEditor";
 import { FileIcon } from "./FileIcon";
+
+const DiffView = lazy(() => import("./DiffView").then((m) => ({ default: m.DiffView })));
 
 function TabItem({ tab, active }: { tab: EditorTab; active: boolean }) {
   const activateTab = useApp((s) => s.activateTab);
@@ -83,7 +85,15 @@ export function EditorArea() {
       )}
       <div className="flex min-h-0 flex-1 flex-col">
         {!active && <EmptyEditor />}
-        {active?.kind === "diff" && <DiffView key={active.id} tab={active} />}
+        {active?.kind === "diff" && (
+          <Suspense
+            fallback={
+              <div className="flex flex-1 items-center justify-center text-[12px] text-muted">正在加载差异视图…</div>
+            }
+          >
+            <DiffView key={active.id} tab={active} />
+          </Suspense>
+        )}
         <FileEditor
           tab={active?.kind === "file" ? active : null}
           detached={tabs.length === 0}

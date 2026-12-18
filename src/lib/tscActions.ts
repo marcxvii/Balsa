@@ -27,7 +27,10 @@ export async function runTscCheck(): Promise<void> {
   try {
     const res = await api.tscCheck(root);
     if (seq !== tscSeq || getState().projectRoot !== root) return;
-    if (res.status === "cancelled") return;
+    if (res.status === "cancelled") {
+      getState().patch({ tsChecking: false });
+      return;
+    }
     getState().patch({ tsResult: res, tsChecking: false, tsError: null });
   } catch (e) {
     if (seq !== tscSeq || getState().projectRoot !== root) return;
@@ -36,7 +39,7 @@ export async function runTscCheck(): Promise<void> {
   }
 }
 
-export function scheduleTscCheck(delay = 900): void {
+export function scheduleTscCheck(delay = 2500): void {
   window.clearTimeout(tscTimer);
   tscTimer = window.setTimeout(() => {
     void runTscCheck();

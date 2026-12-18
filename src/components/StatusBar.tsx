@@ -81,7 +81,11 @@ export function StatusBar() {
           {tsChecking ? (
             <>
               <Loader2 size={11} className="spin" />
-              <span>TypeScript 检查中…</span>
+              <span>
+                {tsResult
+                  ? `TS 检查中 · 待更新（上次 ${errors} 错误${warnings > 0 ? ` · ${warnings} 警告` : ""}）`
+                  : "TypeScript 检查中…"}
+              </span>
             </>
           ) : tsError ? (
             <>
@@ -139,7 +143,12 @@ export function StatusBar() {
         >
           <CircleAlert size={11} />
           <span>
-            问题 {tsChecking ? "…" : (tsResult?.diagnostics.length ?? 0)}
+            问题{" "}
+            {tsChecking
+              ? tsResult
+                ? `${tsResult.diagnostics.length} 待更新`
+                : "…"
+              : (tsResult?.diagnostics.length ?? 0)}
           </span>
         </button>
 

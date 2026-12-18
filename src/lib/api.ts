@@ -13,6 +13,7 @@ import type {
   PtyInfo,
   ReadFileResult,
   ReplaceResult,
+  RepoSnapshot,
   SearchResult,
   ShellInfo,
   TsCheckResult,
@@ -74,15 +75,21 @@ export const api = {
   gitPush: (root: string) => invoke<GitOpResult>("git_push", { root }),
   gitCommitAndPush: (root: string, message: string, paths: string[] | null, stageAll: boolean, amend = false) =>
     invoke<GitOpResult>("git_commit_and_push", { root, message, paths, stageAll, amend }),
-  gitDiscard: (root: string, items: DiscardItem[]) => invoke<GitOpResult>("git_discard", { root, items }),
+  gitDiscard: (root: string, items: DiscardItem[], expected: RepoSnapshot | null = null) =>
+    invoke<GitOpResult>("git_discard", { root, items, expected }),
   gitCheckout: (root: string, target: string, remote = false) =>
     invoke<GitOpResult>("git_checkout", { root, target, remote }),
   gitCreateBranch: (root: string, name: string, checkout = true) =>
     invoke<GitOpResult>("git_create_branch", { root, name, checkout }),
   gitDeleteBranch: (root: string, name: string, force = false) =>
     invoke<GitOpResult>("git_delete_branch", { root, name, force }),
-  gitResolveTakeRemote: (root: string) => invoke<GitOpResult>("git_resolve_take_remote", { root }),
-  gitResolveTakeLocal: (root: string) => invoke<GitOpResult>("git_resolve_take_local", { root }),
+  gitResolveTakeRemote: (root: string, expected: RepoSnapshot | null = null) =>
+    invoke<GitOpResult>("git_resolve_take_remote", { root, expected }),
+  gitResolveTakeLocal: (
+    root: string,
+    expected: RepoSnapshot | null = null,
+    expectedRemoteSha: string | null = null,
+  ) => invoke<GitOpResult>("git_resolve_take_local", { root, expected, expectedRemoteSha }),
   gitLog: (
     root: string,
     opts: { branch?: string; search?: string; author?: string; skip?: number; limit?: number },
