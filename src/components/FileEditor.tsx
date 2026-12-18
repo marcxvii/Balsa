@@ -82,7 +82,7 @@ export function FileEditor({ tab, detached }: { tab: EditorTab | null; detached:
   const tabId = tab?.id ?? null;
   const path = tab?.path ?? "";
   const isMd = tab ? isMarkdownPath(tab.path) : false;
-  const preview = isMd && !!tab?.preview;
+  const preview = isMd && !!tab?.preview && !tab.loading && !tab.error;
   const indentLabel = useMemo(
     () => detectIndentation(tab?.savedContent || tab?.content || "").label,
     // eslint-disable-next-line react-hooks/exhaustive-deps

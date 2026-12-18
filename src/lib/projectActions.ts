@@ -72,6 +72,7 @@ export async function openProject(rawRoot: string): Promise<void> {
     tsError: null,
     packages: [],
     packagesLoading: false,
+    bottomVisible: false,
     bottomTab: "terminal",
   });
   getState().addRecent(root);

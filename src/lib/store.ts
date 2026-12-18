@@ -163,7 +163,7 @@ function loadTheme(): Theme {
   return "claude";
 }
 
-const layout = loadJson("balsa.layout", { sidebarWidth: 280, bottomHeight: 230, bottomVisible: true });
+const layout = loadJson("balsa.layout", { sidebarWidth: 280, bottomHeight: 230 });
 const savedSettings = loadJson("balsa.settings", {
   pullMode: "merge" as PullMode,
   tsAuto: true,
@@ -381,7 +381,7 @@ export const useApp = create<AppState>((set, get) => ({
   sidebarView: "files",
   sidebarHidden: false,
   sidebarWidth: Math.min(640, Math.max(220, Number(layout.sidebarWidth) || 310)),
-  bottomVisible: layout.bottomVisible !== false,
+  bottomVisible: false,
   bottomHeight: Math.min(720, Math.max(120, Number(layout.bottomHeight) || 230)),
   bottomTab: "terminal",
   settingsOpen: false,
@@ -614,7 +614,6 @@ export const useApp = create<AppState>((set, get) => ({
     saveJson("balsa.layout", {
       sidebarWidth: s.sidebarWidth,
       bottomHeight: s.bottomHeight,
-      bottomVisible: s.bottomVisible,
     });
   },
 }));

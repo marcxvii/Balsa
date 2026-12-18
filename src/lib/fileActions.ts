@@ -38,7 +38,7 @@ function makeFileTab(id: string, path: string, line: number | null, column: numb
     dirty: false,
     mtime: 0,
     editMode: true,
-    preview: false,
+    preview: isMarkdownPath(path) && line == null,
     rev: 0,
     loading: true,
     error: null,
