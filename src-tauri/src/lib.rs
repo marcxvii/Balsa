@@ -1,4 +1,3 @@
-mod context_menu;
 mod fs_ops;
 mod git;
 #[cfg(test)]
@@ -101,8 +100,6 @@ pub fn run() {
             tsc::tsc_cancel,
             webstorm::open_in_webstorm,
             launcher::take_launch_targets,
-            context_menu::context_menu_status,
-            context_menu::set_context_menu,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build Balsa")

@@ -91,14 +91,15 @@
 ```bash
 npm install
 npm run app:dev       # 开发模式：Vite 热更新 + 自动编译并启动桌面窗口
-npm run app:build     # 构建发布包：NSIS 安装包(.exe) + MSI + 绿色版 exe
+npm run app:build     # 构建发布包：NSIS 安装程序(.exe)
 ```
 
 构建产物位置：
 
 - 安装包：`src-tauri/target/release/bundle/nsis/Balsa_<version>_x64-setup.exe`
-- MSI：`src-tauri/target/release/bundle/msi/Balsa_<version>_x64_en-US.msi`
 - 免安装可执行文件：`src-tauri/target/release/balsa.exe`
+
+安装向导会提供默认勾选的集成选项：将“通过 Balsa 打开”添加到文件/文件夹右键菜单，并将 Balsa 设为 `.txt`、`.json`、`.md` 等常见文本文件的默认打开方式（Windows 10/11 的默认应用若被系统锁定，可在“设置 → 默认应用”中选择 Balsa）。
 
 ### 日常开发：实时更新并测试
 

@@ -1,7 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   CommitDetail,
-  ContextMenuStatus,
   DiffResult,
   DirEntryInfo,
   DiscardItem,
@@ -90,8 +89,6 @@ export const api = {
     invoke<{ opened: boolean; method: string | null; message: string }>("open_in_webstorm", { root }),
 
   takeLaunchTargets: () => invoke<LaunchTarget[]>("take_launch_targets"),
-  contextMenuStatus: () => invoke<ContextMenuStatus>("context_menu_status"),
-  setContextMenu: (enabled: boolean) => invoke<ContextMenuStatus>("set_context_menu", { enabled }),
 
   ptyCreate: (args: {
     id: string;

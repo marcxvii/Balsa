@@ -1,8 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { Minus, Plus, X } from "lucide-react";
-import { api } from "../lib/api";
 import { THEMES, useApp } from "../lib/store";
-import type { ContextMenuStatus } from "../types";
 
 const SHORTCUTS: [string, string][] = [
   ["Ctrl+P", "快速打开文件"],
@@ -29,40 +27,6 @@ export function SettingsDialog() {
   const setTsAuto = useApp((s) => s.setTsAuto);
   const fontSize = useApp((s) => s.editorFontSize);
   const setFontSize = useApp((s) => s.setEditorFontSize);
-  const toast = useApp((s) => s.toast);
-  const [menuStatus, setMenuStatus] = useState<ContextMenuStatus | null>(null);
-  const [menuBusy, setMenuBusy] = useState(false);
-
-  useEffect(() => {
-    if (!open) return;
-    let cancelled = false;
-    api
-      .contextMenuStatus()
-      .then((st) => {
-        if (!cancelled) setMenuStatus(st);
-      })
-      .catch(() => {
-        if (!cancelled) setMenuStatus(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [open]);
-
-  const toggleContextMenu = async () => {
-    if (!menuStatus || menuBusy) return;
-    const next = !menuStatus.enabled;
-    setMenuBusy(true);
-    try {
-      const st = await api.setContextMenu(next);
-      setMenuStatus(st);
-      toast(next ? "已添加到 Windows 右键菜单" : "已从 Windows 右键菜单移除", "success");
-    } catch (e) {
-      toast(String(e), "error");
-    } finally {
-      setMenuBusy(false);
-    }
-  };
 
   useEffect(() => {
     if (!open) return;
@@ -163,38 +127,6 @@ export function SettingsDialog() {
               />
             </button>
           </section>
-
-          {menuStatus?.supported && (
-            <section className="flex items-start justify-between gap-4">
-              <div className="min-w-0">
-                <div className="font-medium text-primary">Windows 右键菜单</div>
-                <div className="mt-0.5 text-[11px] text-muted">
-                  右键文件或文件夹选择“通过 Balsa 打开”；Windows 11 需在“显示更多选项”中使用
-                </div>
-                {menuStatus.enabled && menuStatus.exe_path && (
-                  <div className="mt-1 truncate font-mono text-[10.5px] text-muted" title={menuStatus.exe_path}>
-                    {menuStatus.exe_path}
-                  </div>
-                )}
-              </div>
-              <button
-                className={`relative mt-0.5 h-[22px] w-[40px] shrink-0 rounded-full border transition-colors ${
-                  menuStatus.enabled ? "border-accent bg-accent" : "border-border-strong bg-panel"
-                } ${menuBusy ? "opacity-60" : ""}`}
-                role="switch"
-                aria-checked={menuStatus.enabled}
-                disabled={menuBusy}
-                onClick={() => void toggleContextMenu()}
-                title={menuStatus.enabled ? "当前已添加" : "当前未添加"}
-              >
-                <span
-                  className={`absolute top-[2px] h-[16px] w-[16px] rounded-full bg-white transition-[left] ${
-                    menuStatus.enabled ? "left-[20px]" : "left-[2px]"
-                  }`}
-                />
-              </button>
-            </section>
-          )}
 
           <section className="flex items-center justify-between gap-4">
             <div>
