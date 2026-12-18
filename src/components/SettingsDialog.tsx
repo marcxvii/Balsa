@@ -1,6 +1,39 @@
-import { useEffect } from "react";
-import { Minus, Plus, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import type { Update } from "@tauri-apps/plugin-updater";
+import { Download, Minus, Plus, RefreshCw, X } from "lucide-react";
 import { THEMES, useApp } from "../lib/store";
+import {
+  checkForUpdate,
+  downloadAndInstallUpdate,
+  getAppVersion,
+  isTauriRuntime,
+} from "../lib/updateActions";
+
+type UpdatePhase = "idle" | "checking" | "available" | "upToDate" | "downloading" | "error";
+
+interface UpdateUiState {
+  phase: UpdatePhase;
+  version: string;
+  notes: string;
+  downloaded: number;
+  total: number | null;
+  error: string;
+}
+
+const initialUpdateState: UpdateUiState = {
+  phase: "idle",
+  version: "",
+  notes: "",
+  downloaded: 0,
+  total: null,
+  error: "",
+};
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
 
 const SHORTCUTS: [string, string][] = [
   ["Ctrl+P / Ctrl+Shift+N", "快速打开文件"],
@@ -31,6 +64,67 @@ export function SettingsDialog() {
   const setTsAuto = useApp((s) => s.setTsAuto);
   const fontSize = useApp((s) => s.editorFontSize);
   const setFontSize = useApp((s) => s.setEditorFontSize);
+  const [appVersion, setAppVersion] = useState("");
+  const [updateUi, setUpdateUi] = useState<UpdateUiState>(initialUpdateState);
+  const pendingUpdate = useRef<Update | null>(null);
+  const desktopRuntime = isTauriRuntime();
+
+  useEffect(() => {
+    if (!open || !desktopRuntime) return;
+    let disposed = false;
+    void getAppVersion()
+      .then((v) => {
+        if (!disposed) setAppVersion(v);
+      })
+      .catch(() => undefined);
+    return () => {
+      disposed = true;
+    };
+  }, [open, desktopRuntime]);
+
+  useEffect(() => {
+    if (open) return;
+    const pending = pendingUpdate.current;
+    pendingUpdate.current = null;
+    setUpdateUi(initialUpdateState);
+    if (pending) void pending.close().catch(() => undefined);
+  }, [open]);
+
+  const checkUpdate = async () => {
+    setUpdateUi({ ...initialUpdateState, phase: "checking" });
+    try {
+      const previous = pendingUpdate.current;
+      pendingUpdate.current = null;
+      if (previous) void previous.close().catch(() => undefined);
+      const update = await checkForUpdate();
+      if (!update) {
+        setUpdateUi({ ...initialUpdateState, phase: "upToDate" });
+        return;
+      }
+      pendingUpdate.current = update;
+      setUpdateUi({
+        ...initialUpdateState,
+        phase: "available",
+        version: update.version,
+        notes: update.body ?? "",
+      });
+    } catch (e) {
+      setUpdateUi({ ...initialUpdateState, phase: "error", error: String(e) });
+    }
+  };
+
+  const installUpdate = async () => {
+    const update = pendingUpdate.current;
+    if (!update) return;
+    setUpdateUi((prev) => ({ ...prev, phase: "downloading", downloaded: 0, total: null, error: "" }));
+    try {
+      await downloadAndInstallUpdate(update, ({ downloaded, total }) => {
+        setUpdateUi((prev) => ({ ...prev, downloaded, total }));
+      });
+    } catch (e) {
+      setUpdateUi((prev) => ({ ...prev, phase: "error", error: String(e) }));
+    }
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -156,6 +250,88 @@ export function SettingsDialog() {
                 <Plus size={13} />
               </button>
             </div>
+          </section>
+
+          <section className="space-y-2">
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <div className="font-medium text-primary">
+                  应用版本{appVersion ? ` v${appVersion}` : ""}
+                </div>
+                <div className="mt-0.5 text-[11px] text-muted">
+                  {desktopRuntime
+                    ? "从 GitHub Releases 检查并安装新版本"
+                    : "仅在桌面应用中可用"}
+                </div>
+              </div>
+              <button
+                className="btn btn-sm border border-border"
+                disabled={!desktopRuntime || updateUi.phase === "checking" || updateUi.phase === "downloading"}
+                onClick={() => void checkUpdate()}
+              >
+                {updateUi.phase === "checking" ? (
+                  <RefreshCw size={13} className="spin" />
+                ) : (
+                  <RefreshCw size={13} />
+                )}
+                检查更新
+              </button>
+            </div>
+
+            {updateUi.phase === "upToDate" && (
+              <div className="rounded-lg border border-border bg-panel px-3 py-2 text-[12px] text-secondary">
+                当前已是最新版本。
+              </div>
+            )}
+
+            {updateUi.phase === "available" && (
+              <div className="space-y-2 rounded-lg border border-accent/40 bg-accent-bg px-3 py-2.5">
+                <div className="text-[12.5px] font-medium text-primary">
+                  发现新版本 v{updateUi.version}
+                </div>
+                {updateUi.notes && (
+                  <div className="max-h-28 overflow-auto whitespace-pre-wrap break-words text-[11.5px] text-secondary">
+                    {updateUi.notes}
+                  </div>
+                )}
+                <button className="btn btn-primary btn-sm" onClick={() => void installUpdate()}>
+                  <Download size={13} />
+                  下载并安装
+                </button>
+              </div>
+            )}
+
+            {updateUi.phase === "downloading" && (
+              <div className="space-y-1.5 rounded-lg border border-border bg-panel px-3 py-2.5">
+                <div className="flex items-center justify-between text-[12px] text-primary">
+                  <span>正在下载并安装 v{updateUi.version}…</span>
+                  <span className="font-mono text-[11px] text-muted">
+                    {updateUi.total
+                      ? `${Math.min(100, Math.round((updateUi.downloaded / updateUi.total) * 100))}%`
+                      : formatBytes(updateUi.downloaded)}
+                  </span>
+                </div>
+                <div className="h-1.5 overflow-hidden rounded-full bg-border">
+                  <div
+                    className="h-full rounded-full bg-accent transition-[width]"
+                    style={{
+                      width: updateUi.total
+                        ? `${Math.min(100, Math.round((updateUi.downloaded / updateUi.total) * 100))}%`
+                        : "35%",
+                    }}
+                  />
+                </div>
+                <div className="text-[11px] text-muted">
+                  安装完成后应用会自动重启，请先保存未保存的修改。
+                </div>
+              </div>
+            )}
+
+            {updateUi.phase === "error" && (
+              <div className="whitespace-pre-wrap break-words rounded-lg border border-danger/40 bg-danger-bg px-3 py-2 text-[11.5px] text-danger">
+                检查/安装更新失败：{updateUi.error}
+              </div>
+            )}
           </section>
 
           <section className="space-y-1.5">

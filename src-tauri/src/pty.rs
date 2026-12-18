@@ -372,6 +372,7 @@ pub async fn pty_create(
     .map_err(|e| format!("pty_create 任务失败: {}", e))?
 }
 
+#[allow(clippy::too_many_arguments)]
 fn pty_create_impl(
     id: String,
     cwd: String,

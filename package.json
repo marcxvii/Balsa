@@ -11,7 +11,9 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "app:dev": "node scripts/run-tauri.mjs dev",
-    "app:build": "node scripts/run-tauri.mjs build"
+    "app:build": "node scripts/run-tauri.mjs build",
+    "version:sync": "node scripts/sync-version.mjs",
+    "version:check": "node scripts/sync-version.mjs --check"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.4",
@@ -34,6 +36,8 @@
     "@lezer/highlight": "^1.2.5",
     "@tauri-apps/api": "2.13.0",
     "@tauri-apps/plugin-dialog": "^2.4.0",
+    "@tauri-apps/plugin-process": "^2.4.0",
+    "@tauri-apps/plugin-updater": "^2.14.1",
     "@xterm/addon-fit": "0.11.0",
     "@xterm/addon-search": "^0.16.0",
     "@xterm/addon-webgl": "0.19.0",

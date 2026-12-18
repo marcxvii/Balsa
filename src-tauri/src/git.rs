@@ -191,7 +191,7 @@ fn parse_refs(raw: &str) -> Vec<String> {
     refs
 }
 
-fn split_fields<'a>(rest: &'a str, count: usize) -> Option<(Vec<&'a str>, &'a str)> {
+fn split_fields(rest: &str, count: usize) -> Option<(Vec<&str>, &str)> {
     let mut fields = Vec::with_capacity(count);
     let mut s = rest;
     for _ in 0..count {

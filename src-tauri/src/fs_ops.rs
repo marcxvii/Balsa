@@ -399,7 +399,7 @@ pub fn collect_files(root: &Path) -> Vec<String> {
             }
         }
     }
-    out.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()));
+    out.sort_by_key(|a| a.to_lowercase());
     out
 }
 
@@ -512,7 +512,7 @@ mod tests {
         assert!(delete_path_impl(&root, "").is_err());
         assert!(delete_path_impl(&root, ".git/config").is_err());
         assert!(create_file_impl(&root, "C:/escape.ts").is_err());
-        assert!(td.0.parent().unwrap().join("escape.ts").exists() == false);
+        assert!(!td.0.parent().unwrap().join("escape.ts").exists());
     }
 
     #[test]

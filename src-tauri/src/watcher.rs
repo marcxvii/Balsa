@@ -55,11 +55,7 @@ pub fn watch_project(
     std::thread::Builder::new()
         .name(format!("balsa-fs-watch-{}", label))
         .spawn(move || {
-            loop {
-                let first = match rx.recv() {
-                    Ok(ev) => ev,
-                    Err(_) => break,
-                };
+            while let Ok(first) = rx.recv() {
                 let mut events = vec![first];
                 loop {
                     match rx.recv_timeout(Duration::from_millis(250)) {

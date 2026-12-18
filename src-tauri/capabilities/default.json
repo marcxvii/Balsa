@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "Default capability for Balsa windows",
   "windows": ["main", "project-*"],
-  "permissions": ["core:default", "dialog:default"]
+  "permissions": ["core:default", "dialog:default", "updater:default", "process:allow-restart"]
 }

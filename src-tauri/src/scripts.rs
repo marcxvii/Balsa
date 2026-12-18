@@ -239,7 +239,7 @@ fn scan_dir(root: &Path, rel_dir: &str, depth: usize, out: &mut Vec<PackageInfo>
         };
         subdirs.push((name, child_rel));
     }
-    subdirs.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+    subdirs.sort_by_key(|a| a.0.to_lowercase());
     for (_, child_rel) in subdirs {
         scan_dir(root, &child_rel, depth + 1, out);
     }

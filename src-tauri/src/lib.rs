@@ -196,6 +196,8 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .setup(|app| {
             jumplist::set_app_user_model_id();
             let initial = launcher::parse_launch_args(std::env::args().skip(1));

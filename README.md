@@ -65,6 +65,12 @@
 - 分支选择、关键字 / 作者搜索、日期筛选、每页 200 条分页
 - 右侧详情面板展示变更文件目录树与作者/时间/完整哈希/提交说明，点击文件打开提交 Diff 并可在文件间切换
 
+### 分发与更新
+- 版本号单一来源：`npm run version:sync <version>` 同步 `package.json`、`package-lock.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`、`src-tauri/tauri.conf.json`；`npm run version:check` 校验一致
+- `.github/workflows/ci.yml`：push main / PR 时跑版本校验、`typecheck`、`build`、`cargo test`、`cargo clippy -- -D warnings`
+- `.github/workflows/release.yml`：推送 `v*` tag 用 `tauri-action` 构建 NSIS 安装包并发布 GitHub Release 与 `latest.json`；push main 构建滚动开发版 `main-latest`（不上传更新清单）
+- Tauri 官方 `updater` 插件：设置面板中「检查更新 → 下载并安装 → 自动重启」，签名校验基于 `~/.tauri/balsa.key`（CI 使用仓库 Secret `TAURI_SIGNING_PRIVATE_KEY`）
+
 ## 技术栈
 
 | 层 | 技术 |

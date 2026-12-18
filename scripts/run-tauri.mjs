@@ -12,12 +12,20 @@ const extraBins = [
 ].filter((dir) => existsSync(dir));
 
 const env = { ...process.env };
+const args = process.argv.slice(2);
 if (process.platform === "win32" && extraBins.length > 0) {
   const key = Object.keys(env).find((k) => k.toLowerCase() === "path") ?? "PATH";
   env[key] = [...extraBins, env[key] ?? ""].filter(Boolean).join(path.delimiter);
 }
+// 本地打包时自动复用 ~/.tauri/balsa.key，CI 通过同名环境变量注入
+const localSigningKey = path.join(homedir(), ".tauri", "balsa.key");
+if (!env.TAURI_SIGNING_PRIVATE_KEY && existsSync(localSigningKey)) {
+  env.TAURI_SIGNING_PRIVATE_KEY = localSigningKey;
+}
+if (args[0] === "build" && env.TAURI_SIGNING_PRIVATE_KEY && env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD === undefined) {
+  env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD = "";
+}
 
-const args = process.argv.slice(2);
 const child = spawn(process.execPath, [cli, ...args], {
   cwd: root,
   env,

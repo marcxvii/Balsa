@@ -85,7 +85,7 @@ impl SearchState {
                 Ok(g) => g,
                 Err(poisoned) => poisoned.into_inner(),
             };
-            std::mem::replace(&mut *guard, Some(token.clone()))
+            (*guard).replace(token.clone())
         };
         let old_pid = previous.and_then(|p| p.cancel());
         (version, token, old_pid)
@@ -520,6 +520,7 @@ fn search_native(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn search_text(
     root: String,

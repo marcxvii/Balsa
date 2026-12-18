@@ -234,7 +234,7 @@ async fn amend_and_discard_restore_worktree() {
         .filter(|f| f.untracked)
         .map(|f| f.path.as_str())
         .collect();
-    assert!(untracked.iter().any(|p| *p == "untracked.txt"));
+    assert!(untracked.contains(&"untracked.txt"));
     assert!(untracked.iter().any(|p| p.starts_with("newdir")));
 
     let res = git_discard(

@@ -5,7 +5,7 @@
 ## 当前状态
 
 - **已完成**：模块 A 项目/文件/搜索/编辑器、B 按需 tsc 类型检查、C 内置 PTY 终端、D 包管理与脚本、E Git 提交/推送/Diff、F 冲突三选一处理、G 提交历史泳道图；Git 界面按 WebStorm New UI 重构（左侧提交工具窗口、顶栏项目/分支弹层与 VCS 按钮、推送预览对话框、底部 Git/日志工具窗口、Diff 工具栏与并排/统一视图）；新增丢弃改动、修正上次提交（amend）、分支切换/新建/删除/签出修订；V1.1 日常体验：问题面板严重级别筛选与跳转高亮、终端退出码提示/多行粘贴保护/终端内查找、搜索包含与排除 glob 及仅已打开文件过滤、轻量设置面板（主题/默认 Shell/tsc 自动检查/编辑器字号）、字号缩放与常用快捷键；V1 收尾（Git 后端）：新增 `git_tests.rs` 集成测试，用真实临时仓库 + bare 远端覆盖状态/部分提交/amend/丢弃/提交推送/fetch/pull(merge、rebase)/冲突与 force-with-lease/日志筛选分页/分支与远端跟踪/提交详情与 Diff（合并提交、重命名、二进制）；修复合并提交详情文件列表为空、部分提交已暂存删除或重命名旧路径报 pathspec 错误（重命名只提交新文件）、远端嵌套分支（`origin/feature/x`）签出被拒；编辑器语法高亮按细粒度标签分色（关键词/标签/属性/类型/常量等，参考 WebStorm 的区分方式），Claude 主题配色取自 Anthropic 品牌色系（暖纸底 + 陶土/橄榄/牛皮纸/天蓝/仙人掌青/石楠灰）；编辑器打开文件默认进入编辑模式（仍可用 `Ctrl+E` 切回只读），只读状态输入时给出提示；编辑器调整：读写文件统一归一化换行符并按原 EOL（CRLF/LF）保存还原，状态栏显示 EOL 与自动检测的缩进（Tab/空格宽度），支持 `Alt+Z` 或状态栏按钮切换自动换行并持久化；T0 文件树文件操作（工具栏/右键菜单新建文件与文件夹、行内重命名、删除二次确认、打开标签路径同步、刷新文件树与 Git 状态）；T0 非 UTF-8 保护（`read_file` 严格 UTF-8 校验，识别 UTF-16/UTF-32 BOM 与无 BOM UTF-16、GBK/ANSI，非 UTF-8 或二进制文件只读提示卡片并禁止编辑/保存，错误/加载中标签禁止保存与切换编辑）；T0 编辑器验证并修复切换标签后复用缓存 `EditorState` 导致编辑回调失效（改动不同步、保存写旧内容）的丢数据 bug；Markdown 预览（`marked` + `DOMPurify` 渲染 GFM 并净化 HTML，状态栏切换预览/源码且按标签保持，标题锚点与项目内相对链接跳转，外部链接复制地址提示，本地图片无法加载时显示占位提示）；Windows 资源管理器右键菜单“通过 Balsa 打开”与默认文件查看关联（安装向导中默认勾选：写入 HKCU 文件/文件夹/文件夹背景右键菜单，注册常见文本文件 .txt/.json/.md 等关联与 Balsa 默认应用能力，卸载时恢复原关联；单实例复用并以命令行参数打开文件夹或定位文件）
-- **已验证**：`tsc --noEmit`、`vite build`、`cargo test`（24 个单测，含 7 个 Git 集成测试、4 个文件操作集成测试、2 个 EOL 单测与启动参数解析测试）通过；界面冒烟验证过打开项目、文件树（含新建/重命名/删除/取消/错误提示）、非 UTF-8 只读提示、快速打开、编辑器、脚本面板、内置终端；无头浏览器（mock 后端 + 真实 CodeMirror 渲染）实测编辑器状态栏（EOL/缩进/Alt+Z 自动换行）、tsc 波浪线与悬停提示、问题面板跳转高亮、外部修改热刷新/已编辑提示/载入磁盘版本/保留编辑、切标签后编辑并保存；Markdown 预览无头浏览器实测（标题/重复标题锚点、表格、任务列表、代码块、引用、相对链接打开项目文件、外部链接提示、XSS 脚本与事件属性被净化、编辑后立即预览含未保存内容、预览态保存、磁盘外部更新实时刷新、Ctrl+E 从只读预览进入编辑、浅色与深色主题截图）；WebStorm 风格 Git 界面已在实际 dev 窗口里确认浅色主题下的提交面板、顶栏与 Diff 工具栏正常渲染（日志底部工具窗口、分支弹层、推送对话框、丢弃/分支操作尚未实点）
+- **已验证**：`tsc --noEmit`、`vite build`、`cargo test`（24 个单测，含 7 个 Git 集成测试、4 个文件操作集成测试、2 个 EOL 单测与启动参数解析测试）通过；界面冒烟验证过打开项目、文件树（含新建/重命名/删除/取消/错误提示）、非 UTF-8 只读提示、快速打开、编辑器、脚本面板、内置终端；无头浏览器（mock 后端 + 真实 CodeMirror 渲染）实测编辑器状态栏（EOL/缩进/Alt+Z 自动换行）、tsc 波浪线与悬停提示、问题面板跳转高亮、外部修改热刷新/已编辑提示/载入磁盘版本/保留编辑、切标签后编辑并保存；Markdown 预览无头浏览器实测（标题/重复标题锚点、表格、任务列表、代码块、引用、相对链接打开项目文件、外部链接提示、XSS 脚本与事件属性被净化、编辑后立即预览含未保存内容、预览态保存、磁盘外部更新实时刷新、Ctrl+E 从只读预览进入编辑、浅色与深色主题截图）；WebStorm 风格 Git 界面已在实际 dev 窗口里确认浅色主题下的提交面板、顶栏与 Diff 工具栏正常渲染（日志底部工具窗口、分支弹层、推送对话框、丢弃/分支操作尚未实点）；Phase 2 分发与发布：版本号同步脚本、GitHub Actions（CI + Release）、Tauri updater 插件与设置页更新入口（无头浏览器 mock IPC 实测：非桌面禁用态、最新版本、检查/安装失败、发现新版本、下载进度、重开重置；本地 `app:build` 已生成 `.sig` 签名产物；真实 GitHub Actions 运行待首次推送验证）
 - **尚未在真实界面里实测**：底部日志工具窗口、分支弹层、推送对话框、丢弃改动/新建删除分支/amend、Log 泳道图、冲突处理对话框（含 `--force-with-lease` 被拒分支，后端流程已由集成测试覆盖）、WebStorm 唤起、Umi 缺失 `src/.umi` 提示、monorepo 多 `package.json`、V1.1 新增的设置面板/终端查找与退出码/搜索过滤/快捷键、`setup.exe` 安装/卸载流程
 
 ## 开发速查
@@ -15,9 +15,13 @@ npm run app:dev     # Vite HMR + Rust 自动重编，弹出调试窗口（与正
 npm run app:build   # 重新打包，产物在 src-tauri/target/release/bundle/ 与 release/
 npm run typecheck   # 前端类型检查
 cargo test --manifest-path src-tauri/Cargo.toml
+npm run version:sync 0.2.0   # 同步 package.json / Cargo.toml / tauri.conf.json 版本
+npm run version:check        # 校验版本一致（CI 使用）
 ```
 
 - Rust 工具链为本机 `stable-x86_64-pc-windows-gnu` + `~/.local/mingw/mingw64/bin`，`scripts/run-tauri.mjs` 会自动补 `PATH`
+- updater 签名私钥保存在本机 `~/.tauri/balsa.key`（`npm run app:build` 自动读取）；GitHub Actions 需配置仓库 Secrets：`TAURI_SIGNING_PRIVATE_KEY`（私钥文件全文）与可选 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`
+- 发布流程：`npm run version:sync <version>` → 提交并打 tag `v<version>` → 推送后 `.github/workflows/release.yml` 自动构建并发布 Release + `latest.json`；推送到 `main` 则构建滚动开发版 `main-latest`（不上传更新清单）
 - `src-tauri/Cargo.toml` 的 `crate-type` 必须是 `["staticlib", "rlib"]`，加回 `cdylib` 会在 GNU ld 下报 `export ordinal too large`
 - 绿色版 `balsa.exe` 需要与 `WebView2Loader.dll` 同目录（安装包会自动带上）
 - 调试窗口与安装版各自独立存储（localStorage 按 origin 隔离）
@@ -110,10 +114,10 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 ## Phase 2：分发与发布维护（不新增产品模块）
 
-- [ ] GitHub Actions：push tag / main 时自动 `tauri build`，把安装包附到 GitHub Release
-- [ ] Tauri 官方 `updater` 插件：签名密钥、`latest.json` 指向 Release，应用内「检查更新 → 下载 → 重启」
-- [ ] 版本号单一来源：`package.json`、`Cargo.toml`、`tauri.conf.json` 同步脚本
-- [ ] CI 里跑 `npm run typecheck`、`cargo test`、`cargo clippy`
+- [x] GitHub Actions：push tag / main 时自动 `tauri build`，把安装包附到 GitHub Release
+- [x] Tauri 官方 `updater` 插件：签名密钥、`latest.json` 指向 Release，应用内「检查更新 → 下载 → 重启」
+- [x] 版本号单一来源：`package.json`、`Cargo.toml`、`tauri.conf.json` 同步脚本
+- [x] CI 里跑 `npm run typecheck`、`cargo test`、`cargo clippy`
 
 ## Phase 3：候选探索（不在 6 项核心体验内，动手前必须先向用户确认并重新立项）
 
