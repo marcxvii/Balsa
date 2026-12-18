@@ -58,6 +58,47 @@ import type { Diagnostic, DiffResult, PackageScript } from "../types";
 
 export const readOnlyCompartment = new Compartment();
 export const scriptGutterCompartment = new Compartment();
+export const wrapCompartment = new Compartment();
+
+export function wrapExtension(enabled: boolean): Extension {
+  return enabled ? EditorView.lineWrapping : [];
+}
+
+function gcd(a: number, b: number): number {
+  while (b !== 0) [a, b] = [b, a % b];
+  return a;
+}
+
+export interface IndentInfo {
+  unit: string;
+  label: string;
+}
+
+export function detectIndentation(doc: string): IndentInfo {
+  let tabLines = 0;
+  let spaceLines = 0;
+  let spaceGcd = 0;
+  let start = 0;
+  const maxLines = 4000;
+  for (let lineNo = 0; lineNo < maxLines && start <= doc.length; lineNo++) {
+    let end = doc.indexOf("\n", start);
+    if (end === -1) end = doc.length;
+    let i = start;
+    while (i < end && (doc.charCodeAt(i) === 32 || doc.charCodeAt(i) === 9)) i++;
+    if (i > start && i < end) {
+      if (doc.charCodeAt(start) === 9) tabLines++;
+      else {
+        spaceLines++;
+        spaceGcd = gcd(spaceGcd, i - start);
+      }
+    }
+    if (start === doc.length) break;
+    start = end + 1;
+  }
+  if (tabLines > spaceLines) return { unit: "\t", label: "Tab" };
+  const size = spaceGcd >= 2 && spaceGcd <= 8 ? spaceGcd : 2;
+  return { unit: " ".repeat(size), label: `空格: ${size}` };
+}
 
 const flashLineEffect = StateEffect.define<number | null>();
 
@@ -404,9 +445,11 @@ export function createFileState(opts: {
   doc: string;
   path: string;
   editMode: boolean;
+  wordWrap: boolean;
   callbacks: EditorCallbacks;
 }): EditorState {
   const large = opts.doc.length > LARGE_FILE_LIMIT;
+  const indent = detectIndentation(opts.doc);
   return EditorState.create({
     doc: opts.doc,
     extensions: [
@@ -424,7 +467,8 @@ export function createFileState(opts: {
       EditorState.allowMultipleSelections.of(true),
       rectangularSelection(),
       crosshairCursor(),
-      indentUnit.of("  "),
+      indentUnit.of(indent.unit),
+      wrapCompartment.of(wrapExtension(opts.wordWrap)),
       syntaxHighlighting(highlightStyle),
       baseEditorTheme,
       flashLineField,

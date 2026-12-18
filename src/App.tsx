@@ -174,6 +174,13 @@ export default function App() {
         else s.setEditorFontSize(s.editorFontSize + 1);
         return;
       }
+      if (e.altKey && !mod && !e.shiftKey && key === "z") {
+        if (!s.projectRoot || inTerminal || inInput) return;
+        e.preventDefault();
+        e.stopPropagation();
+        s.setWordWrap(!s.wordWrap);
+        return;
+      }
       if (e.altKey && !mod && !e.shiftKey && /^[1-4]$/.test(key)) {
         if (!s.projectRoot) return;
         const views = ["files", "git", "search", "scripts"] as const;

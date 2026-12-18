@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { openSearchPanel } from "@codemirror/search";
 import { Transaction } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { Hash, Loader2, Pencil, Save, Search, TriangleAlert } from "lucide-react";
+import { Hash, Loader2, Pencil, Save, Search, TriangleAlert, WrapText } from "lucide-react";
 import {
   buildScriptGutter,
   createFileState,
+  detectIndentation,
   diagnosticsTransaction,
   flashLines,
   getCachedEditorState,
@@ -14,6 +15,8 @@ import {
   registerTabFlush,
   scriptGutterCompartment,
   setCachedEditorState,
+  wrapCompartment,
+  wrapExtension,
   type EditorCallbacks,
 } from "../lib/cm";
 import {
@@ -62,8 +65,15 @@ export function FileEditor({ tab }: { tab: EditorTab }) {
 
   const tsResult = useApp((s) => s.tsResult);
   const packages = useApp((s) => s.packages);
+  const wordWrap = useApp((s) => s.wordWrap);
+  const setWordWrap = useApp((s) => s.setWordWrap);
   const tabId = tab.id;
   const path = tab.path;
+  const indentLabel = useMemo(
+    () => detectIndentation(tab.savedContent || tab.content).label,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [tab.path, tab.savedContent],
+  );
 
   const flushContent = () => {
     if (syncTimerRef.current != null) {
@@ -123,12 +133,14 @@ export function FileEditor({ tab }: { tab: EditorTab }) {
       },
     };
     const cached = getCachedEditorState(tabId, cur.rev);
+    const currentWrap = getState().wordWrap;
     const state =
-      cached ??
+      cached?.update({ effects: wrapCompartment.reconfigure(wrapExtension(currentWrap)) }).state ??
       createFileState({
         doc: cur.content,
         path: cur.path,
         editMode: cur.editMode,
+        wordWrap: currentWrap,
         callbacks,
       });
     const view = new EditorView({ state, parent: host });
@@ -198,6 +210,13 @@ export function FileEditor({ tab }: { tab: EditorTab }) {
     });
   }, [tab.editMode]);
 
+  // Word wrap toggle.
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    view.dispatch({ effects: wrapCompartment.reconfigure(wrapExtension(wordWrap)) });
+  }, [wordWrap]);
+
   // TypeScript diagnostics for this file.
   useEffect(() => {
     const view = viewRef.current;
@@ -259,6 +278,7 @@ export function FileEditor({ tab }: { tab: EditorTab }) {
         rev: cur.rev + 1,
         externalChange: false,
         externalContent: null,
+        externalEol: null,
       });
     } else {
       getState().patchTab(tabId, { editMode: false });
@@ -400,7 +420,29 @@ export function FileEditor({ tab }: { tab: EditorTab }) {
           </button>
         )}
         {dirty && <span className="shrink-0 text-warn">● 未保存</span>}
+        {!tab.loading && !tab.error && (
+          <>
+            <span className="shrink-0 text-[11px]" title="缩进（按文件内容自动检测）">
+              {indentLabel}
+            </span>
+            <span
+              className="shrink-0 font-mono text-[10.5px]"
+              title={`换行符：${tab.eol === "crlf" ? "CRLF" : "LF"}（保存时保持原样）`}
+            >
+              {tab.eol === "crlf" ? "CRLF" : "LF"}
+            </span>
+          </>
+        )}
         <span className="ml-auto flex shrink-0 items-center gap-1.5">
+          <button
+            className={`icon-btn h-5 w-5 ${wordWrap ? "text-accent" : ""}`}
+            onClick={() => setWordWrap(!wordWrap)}
+            disabled={tab.loading || !!tab.error}
+            aria-pressed={wordWrap}
+            title={`自动换行 (Alt+Z)：${wordWrap ? "已开启" : "已关闭"}`}
+          >
+            <WrapText size={12} />
+          </button>
           <button
             className="icon-btn h-5 w-5"
             onClick={() => {

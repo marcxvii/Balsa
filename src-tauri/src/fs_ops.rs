@@ -86,18 +86,43 @@ pub fn read_file(root: String, rel: String) -> Result<ReadFileResult, String> {
         return Err(format!("{} 是二进制文件，无法作为文本预览", rel));
     }
     let content = String::from_utf8_lossy(&bytes).to_string();
-    let eol = if content.contains("\r\n") { "crlf" } else { "lf" };
+    let eol = detect_eol(&content);
     Ok(ReadFileResult {
         path: rel,
-        content,
+        content: normalize_eol(&content),
         mtime: mtime_millis(&meta),
         eol: eol.to_string(),
         size: meta.len(),
     })
 }
 
+fn detect_eol(content: &str) -> &'static str {
+    if content.contains("\r\n") {
+        "crlf"
+    } else {
+        "lf"
+    }
+}
+
+fn normalize_eol(content: &str) -> String {
+    content.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+fn apply_eol(content: &str, eol: Option<&str>) -> String {
+    if eol == Some("crlf") {
+        normalize_eol(content).replace('\n', "\r\n")
+    } else {
+        normalize_eol(content)
+    }
+}
+
 #[tauri::command]
-pub fn write_file(root: String, rel: String, content: String) -> Result<WriteFileResult, String> {
+pub fn write_file(
+    root: String,
+    rel: String,
+    content: String,
+    eol: Option<String>,
+) -> Result<WriteFileResult, String> {
     let rel = normalize_rel(&rel);
     let abs = rel_to_abs(&root, &rel);
     if let Some(parent) = abs.parent() {
@@ -105,7 +130,8 @@ pub fn write_file(root: String, rel: String, content: String) -> Result<WriteFil
             fs::create_dir_all(parent).map_err(|e| format!("无法创建目录: {}", e))?;
         }
     }
-    fs::write(&abs, content.as_bytes()).map_err(|e| format!("保存 {} 失败: {}", rel, e))?;
+    let bytes = apply_eol(&content, eol.as_deref());
+    fs::write(&abs, bytes.as_bytes()).map_err(|e| format!("保存 {} 失败: {}", rel, e))?;
     let meta = fs::metadata(&abs).map_err(|e| format!("保存后无法读取文件信息: {}", e))?;
     Ok(WriteFileResult {
         path: rel,
@@ -162,4 +188,27 @@ pub fn list_files(root: String) -> Result<Vec<String>, String> {
         return Err(format!("项目目录不存在: {}", root));
     }
     Ok(collect_files(path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn eol_roundtrip_preserves_crlf() {
+        let original = "a\r\nb\r\n";
+        let eol = detect_eol(original);
+        assert_eq!(eol, "crlf");
+        let normalized = normalize_eol(original);
+        assert_eq!(normalized, "a\nb\n");
+        assert_eq!(apply_eol(&normalized, Some(eol)), original);
+        assert_eq!(apply_eol(&normalized, Some("lf")), "a\nb\n");
+        assert_eq!(apply_eol(&normalized, None), "a\nb\n");
+    }
+
+    #[test]
+    fn eol_detects_lf_and_normalizes_lone_cr() {
+        assert_eq!(detect_eol("a\nb\n"), "lf");
+        assert_eq!(normalize_eol("a\rb\r\nc"), "a\nb\nc");
+    }
 }

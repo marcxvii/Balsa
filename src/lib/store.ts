@@ -50,6 +50,8 @@ export const closedPushDialog: PushDialogState = {
   previewBeforePush: true,
 };
 
+export type Eol = "lf" | "crlf";
+
 export interface EditorTab {
   id: string;
   kind: "file" | "diff";
@@ -64,6 +66,8 @@ export interface EditorTab {
   error: string | null;
   externalChange: boolean;
   externalContent: string | null;
+  externalEol: Eol | null;
+  eol: Eol;
   diff: DiffResult | null;
   diffNav?: DiffNavInfo | null;
   jumpLine: number | null;
@@ -156,6 +160,7 @@ const savedSettings = loadJson("balsa.settings", {
   scriptsSort: "definition" as "definition" | "alphabetical",
   pmOverrides: {} as Record<string, string>,
   editorFontSize: 13,
+  wordWrap: false,
 });
 const savedRecent = loadJson<string[]>("balsa.recent", []);
 const savedShell = (() => {
@@ -173,6 +178,7 @@ export function persistSettings(s: AppState) {
     scriptsSort: s.scriptsSort,
     pmOverrides: s.pmOverrides,
     editorFontSize: s.editorFontSize,
+    wordWrap: s.wordWrap,
   });
 }
 
@@ -214,6 +220,7 @@ export interface AppState {
   bottomTab: BottomTab;
   settingsOpen: boolean;
   editorFontSize: number;
+  wordWrap: boolean;
 
   // explorer
   dirCache: Record<string, DirEntryInfo[]>;
@@ -326,6 +333,7 @@ export interface AppState {
   setPmOverride: (dir: string, pm: string | null) => void;
   setSelectedShell: (path: string | null) => void;
   setEditorFontSize: (size: number) => void;
+  setWordWrap: (value: boolean) => void;
 
   // layout persistence
   persistLayout: () => void;
@@ -345,6 +353,7 @@ export const useApp = create<AppState>((set, get) => ({
   bottomTab: "terminal",
   settingsOpen: false,
   editorFontSize: Math.min(24, Math.max(10, Number(savedSettings.editorFontSize) || 13)),
+  wordWrap: savedSettings.wordWrap === true,
 
   dirCache: {},
   expandedDirs: {},
@@ -541,6 +550,11 @@ export const useApp = create<AppState>((set, get) => ({
   setEditorFontSize: (size) => {
     const clamped = Math.min(24, Math.max(10, Math.round(size)));
     set({ editorFontSize: clamped });
+    persistSettings(get());
+  },
+
+  setWordWrap: (value) => {
+    set({ wordWrap: value });
     persistSettings(get());
   },
 

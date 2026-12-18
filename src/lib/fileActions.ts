@@ -37,6 +37,8 @@ function makeFileTab(id: string, path: string, line: number | null, column: numb
     error: null,
     externalChange: false,
     externalContent: null,
+    externalEol: null,
+    eol: "lf",
     diff: null,
     jumpLine: line,
     jumpColumn: column,
@@ -75,6 +77,7 @@ export async function openFile(
       content: res.content,
       savedContent: res.content,
       mtime: res.mtime,
+      eol: res.eol === "crlf" ? "crlf" : "lf",
       loading: false,
       error: null,
     });
@@ -110,6 +113,8 @@ export function openDiffTab(
       error: null,
       externalChange: false,
       externalContent: null,
+      externalEol: null,
+      eol: "lf",
       diff,
       diffNav: nav ?? null,
       jumpLine: null,
@@ -129,12 +134,13 @@ export async function saveTab(tabId: string): Promise<boolean> {
   if (tab.loading) return false;
   const contentToSave = tab.content;
   try {
-    const res = await api.writeFile(root, tab.path, contentToSave);
+    const res = await api.writeFile(root, tab.path, contentToSave, tab.eol);
     getState().patchTab(tabId, {
       savedContent: contentToSave,
       mtime: res.mtime,
       externalChange: false,
       externalContent: null,
+      externalEol: null,
       error: null,
     });
     getState().toast(`已保存 ${tab.title}`, "success");
@@ -182,13 +188,16 @@ export async function reloadTabFromDisk(tabId: string, force = false): Promise<v
     const res = await api.readFile(root, tab.path);
     const cur = getState().tabs.find((t) => t.id === tabId);
     if (!cur || getState().projectRoot !== root) return;
+    const eol = res.eol === "crlf" ? "crlf" : "lf";
     const dirty = cur.content !== cur.savedContent;
     if (res.content === cur.content) {
       getState().patchTab(tabId, {
         mtime: res.mtime,
+        eol,
         error: null,
         externalChange: false,
         externalContent: null,
+        externalEol: null,
         loading: false,
       });
     } else if (!dirty || force) {
@@ -196,16 +205,19 @@ export async function reloadTabFromDisk(tabId: string, force = false): Promise<v
         content: res.content,
         savedContent: res.content,
         mtime: res.mtime,
+        eol,
         rev: cur.rev + 1,
         error: null,
         externalChange: false,
         externalContent: null,
+        externalEol: null,
         loading: false,
       });
     } else {
       getState().patchTab(tabId, {
         externalChange: true,
         externalContent: res.content,
+        externalEol: eol,
         mtime: res.mtime,
         error: null,
       });
@@ -231,13 +243,15 @@ export function acceptExternalVersion(tabId: string): void {
     content: tab.externalContent,
     savedContent: tab.externalContent,
     externalContent: null,
+    externalEol: null,
     externalChange: false,
+    eol: tab.externalEol ?? tab.eol,
     rev: tab.rev + 1,
   });
 }
 
 export function dismissExternalChange(tabId: string): void {
-  getState().patchTab(tabId, { externalChange: false, externalContent: null });
+  getState().patchTab(tabId, { externalChange: false, externalContent: null, externalEol: null });
 }
 
 let fileListPromise: Promise<void> | null = null;
