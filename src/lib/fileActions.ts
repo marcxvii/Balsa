@@ -31,7 +31,7 @@ function makeFileTab(id: string, path: string, line: number | null, column: numb
     content: "",
     savedContent: "",
     mtime: 0,
-    editMode: false,
+    editMode: true,
     rev: 0,
     loading: true,
     error: null,
