@@ -100,5 +100,5 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 - 每个方向单独开窗口推进，开工前先读 `VISION.md` 并 `git pull`，完成后跑 `npm run typecheck` 与 `cargo test` 再提交推送
 - 改动涉及新增 Tauri 命令时：在 `src-tauri/src/lib.rs` 注册，并同步更新 `src/lib/api.ts` 与 `src/types.ts`
-- 界面改动优先用 `npm run app:dev` 实测，不要只看类型检查通过就收工
+- 界面改动优先用后台无窗口方式实测（独立端口的 headless 浏览器/测试），严禁使用 `windows-mcp` 等抢占用户鼠标、键盘或窗口焦点的工具；不要只看类型检查通过就收工
 - 新需求先过 `VISION.md` 第 5 节自检 3 问；命中红线或超出 6 项核心体验时先停下征求用户确认

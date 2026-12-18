@@ -7,3 +7,4 @@
 - 技术栈与资源红线：Tauri v2 + Rust + React/TS/Tailwind + CodeMirror 6 + xterm；Git 一律走原生 `git` CLI（禁止 libgit2 / git2）；终端字节流走 `Channel` 且默认 DOM 渲染器、限制 scrollback；不常驻语言服务；不吞原始报错。
 - 新增模块、依赖或大幅调整结构前，先过 `VISION.md` 第 5 节自检 3 问；任一项不过关就停下先问用户。
 - 完成标准与构建命令见 [ROADMAP.md](ROADMAP.md)（`npm run typecheck`、`npm run build`、`cargo test --manifest-path src-tauri/Cargo.toml` 为基本验证）。
+- 界面/功能验证严禁使用 `windows-mcp` 或任何会抢占用户真实鼠标、键盘、窗口焦点的桌面自动化工具；必须走后台无窗口方式（headless 浏览器、自动化测试、日志或独立端口），不得干扰用户正常使用电脑。
