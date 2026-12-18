@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use notify::{Event, RecursiveMode, Watcher};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, State, WebviewWindow};
 
 use crate::state::AppState;
 use crate::util::{is_ignored_dir, normalize_rel};
@@ -20,10 +20,12 @@ fn is_noise(rel: &str) -> bool {
     rel.split('/').any(is_ignored_dir)
 }
 
-/// Start watching the project root. Replaces any previous watcher, which also stops its thread.
+/// Start watching the project root for this window. Replaces any previous watcher of the same
+/// window, which also stops its thread.
 #[tauri::command]
 pub fn watch_project(
     root: String,
+    window: WebviewWindow,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
@@ -40,16 +42,18 @@ pub fn watch_project(
         .watch(&canonical, RecursiveMode::Recursive)
         .map_err(|e| format!("无法监听项目目录: {}", e))?;
 
+    let label = window.label().to_string();
     let mut guard = state
-        .watcher
+        .watchers
         .lock()
         .map_err(|_| "文件监听器状态异常".to_string())?;
     // Dropping the previous watcher closes its channel and ends the previous thread.
-    *guard = Some(watcher);
+    guard.insert(label.clone(), watcher);
 
     let watch_root: PathBuf = canonical;
+    let thread_label = label.clone();
     std::thread::Builder::new()
-        .name("balsa-fs-watch".to_string())
+        .name(format!("balsa-fs-watch-{}", label))
         .spawn(move || {
             loop {
                 let first = match rx.recv() {
@@ -97,7 +101,7 @@ pub fn watch_project(
                     paths: paths.into_iter().collect(),
                     git,
                 };
-                let _ = app.emit("fs-changed", payload);
+                let _ = app.emit_to(thread_label.as_str(), "fs-changed", payload);
             }
         })
         .map_err(|e| format!("无法启动文件监听线程: {}", e))?;
@@ -106,9 +110,9 @@ pub fn watch_project(
 }
 
 #[tauri::command]
-pub fn unwatch_project(state: State<'_, AppState>) {
-    if let Ok(mut guard) = state.watcher.lock() {
-        *guard = None;
+pub fn unwatch_project(window: WebviewWindow, state: State<'_, AppState>) {
+    if let Ok(mut guard) = state.watchers.lock() {
+        guard.remove(window.label());
     }
 }
 

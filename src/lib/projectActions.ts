@@ -95,6 +95,44 @@ export async function openProject(rawRoot: string): Promise<void> {
   if (getState().tsAuto) void runTscCheck();
 }
 
+export async function openProjectInNewWindow(rawRoot: string): Promise<boolean> {
+  const root = normalizeRoot(rawRoot);
+  if (!root) return false;
+  try {
+    await api.openProjectWindow(root);
+    return true;
+  } catch (e) {
+    getState().toast(`打开新窗口失败: ${e}`, "error");
+    return false;
+  }
+}
+
+export async function openFavoriteProject(rawRoot: string): Promise<void> {
+  const root = normalizeRoot(rawRoot);
+  if (!root) return;
+  const current = getState().projectRoot;
+  if (!current) {
+    await openProject(root);
+    return;
+  }
+  if (normalizePath(current) === normalizePath(root)) return;
+  await openProjectInNewWindow(root);
+}
+
+let pendingWindowProject: Promise<string | null> | null = null;
+let pendingWindowProjectHandled = false;
+
+export async function openPendingWindowProject(): Promise<void> {
+  if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return;
+  if (!pendingWindowProject) {
+    pendingWindowProject = api.takeWindowProject().catch(() => null);
+  }
+  const root = await pendingWindowProject;
+  if (!root || pendingWindowProjectHandled) return;
+  pendingWindowProjectHandled = true;
+  await openProject(root);
+}
+
 export function closeProject(): void {
   terminalManager.disposeAll();
   void api.unwatchProject().catch(() => undefined);

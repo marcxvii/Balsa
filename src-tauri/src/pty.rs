@@ -194,6 +194,7 @@ fn create_job_for_pid(pid: Option<u32>) -> Option<JobHandle> {
 }
 
 pub struct PtySession {
+    pub owner: String,
     pub master: Box<dyn MasterPty + Send>,
     pub writer: Box<dyn Write + Send>,
     pub child: Arc<Mutex<Box<dyn Child + Send + Sync>>>,
@@ -359,11 +360,13 @@ pub async fn pty_create(
     rows: u16,
     shell: Option<String>,
     on_event: Channel<InvokeResponseBody>,
+    window: tauri::WebviewWindow,
     state: State<'_, AppState>,
 ) -> Result<PtyInfo, String> {
     let pty = state.pty.clone();
+    let owner = window.label().to_string();
     tokio::task::spawn_blocking(move || {
-        pty_create_impl(id, cwd, cols, rows, shell, on_event, pty)
+        pty_create_impl(id, cwd, cols, rows, shell, owner, on_event, pty)
     })
     .await
     .map_err(|e| format!("pty_create 任务失败: {}", e))?
@@ -375,6 +378,7 @@ fn pty_create_impl(
     cols: u16,
     rows: u16,
     shell: Option<String>,
+    owner: String,
     on_event: Channel<InvokeResponseBody>,
     pty: Arc<Mutex<HashMap<String, PtySession>>>,
 ) -> Result<PtyInfo, String> {
@@ -460,6 +464,7 @@ fn pty_create_impl(
     let job = create_job_for_pid(pid);
 
     let session = PtySession {
+        owner,
         master: pair.master,
         writer,
         child: child_shared,
@@ -648,6 +653,25 @@ pub fn kill_all(state: &AppState) {
     let sessions: Vec<PtySession> = {
         match state.pty.lock() {
             Ok(mut map) => map.drain().map(|(_, s)| s).collect(),
+            Err(_) => Vec::new(),
+        }
+    };
+    for session in sessions {
+        kill_session(session);
+    }
+}
+
+pub fn kill_owner(state: &AppState, owner: &str) {
+    let sessions: Vec<PtySession> = {
+        match state.pty.lock() {
+            Ok(mut map) => {
+                let ids: Vec<String> = map
+                    .iter()
+                    .filter(|(_, session)| session.owner == owner)
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                ids.into_iter().filter_map(|id| map.remove(&id)).collect()
+            }
             Err(_) => Vec::new(),
         }
     };

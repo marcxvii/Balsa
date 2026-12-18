@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 
 use crate::state::AppState;
 use crate::util::strip_verbatim_prefix;
@@ -31,23 +31,30 @@ pub fn parse_launch_args<I: IntoIterator<Item = String>>(args: I) -> Vec<LaunchT
     args.into_iter().filter_map(|a| resolve_arg(&a)).collect()
 }
 
-pub fn enqueue(app: &AppHandle, targets: Vec<LaunchTarget>) {
+pub fn enqueue_to(app: &AppHandle, label: &str, targets: Vec<LaunchTarget>) {
     if targets.is_empty() {
         return;
     }
     let state = app.state::<AppState>();
-    if let Ok(mut queue) = state.launch_queue.lock() {
-        queue.extend(targets);
+    if let Ok(mut queues) = state.launch_queue.lock() {
+        queues
+            .entry(label.to_string())
+            .or_default()
+            .extend(targets);
     }
-    let _ = app.emit("balsa://open-targets", ());
+    let _ = app.emit_to(label, "balsa://open-targets", ());
 }
 
 #[tauri::command]
-pub fn take_launch_targets(state: tauri::State<AppState>) -> Vec<LaunchTarget> {
+pub fn take_launch_targets(
+    window: WebviewWindow,
+    state: tauri::State<AppState>,
+) -> Vec<LaunchTarget> {
     state
         .launch_queue
         .lock()
-        .map(|mut queue| std::mem::take(&mut *queue))
+        .ok()
+        .and_then(|mut queues| queues.remove(window.label()))
         .unwrap_or_default()
 }
 

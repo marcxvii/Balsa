@@ -15,22 +15,77 @@ mod watcher;
 mod webstorm;
 
 use std::collections::HashMap;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use state::AppState;
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
-use tsc::TscState;
+
+static PROJECT_WINDOW_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[tauri::command]
+fn open_project_window(
+    root: String,
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    let path = std::path::Path::new(&root);
+    if !path.is_dir() {
+        return Err(format!("项目目录不存在: {}", root));
+    }
+    let seq = PROJECT_WINDOW_SEQ.fetch_add(1, Ordering::Relaxed);
+    let label = format!("project-{}-{}", std::process::id(), seq);
+    if let Ok(mut pending) = state.pending_projects.lock() {
+        pending.insert(label.clone(), root.clone());
+    }
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| root.clone());
+    let built = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App("index.html".into()))
+        .title(format!("Balsa — {}", name))
+        .inner_size(1440.0, 900.0)
+        .min_inner_size(960.0, 620.0)
+        .resizable(true)
+        .center()
+        .browser_accelerator_keys(false)
+        .build();
+    if let Err(e) = built {
+        if let Ok(mut pending) = state.pending_projects.lock() {
+            pending.remove(&label);
+        }
+        return Err(format!("创建新窗口失败: {}", e));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn take_window_project(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, AppState>,
+) -> Option<String> {
+    state
+        .pending_projects
+        .lock()
+        .ok()
+        .and_then(|mut pending| pending.remove(window.label()))
+}
 
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             let targets = launcher::parse_launch_args(argv.into_iter().skip(1));
-            launcher::enqueue(app, targets);
-            if let Some(window) = app.get_webview_window("main") {
+            let target_window = app
+                .get_webview_window("main")
+                .or_else(|| app.webview_windows().into_values().next());
+            if let Some(window) = target_window {
+                launcher::enqueue_to(app, window.label(), targets);
                 let _ = window.unminimize();
                 let _ = window.show();
                 let _ = window.set_focus();
+            } else {
+                launcher::enqueue_to(app, "main", targets);
             }
         }))
         .plugin(tauri_plugin_dialog::init())
@@ -38,8 +93,8 @@ pub fn run() {
             jumplist::set_app_user_model_id();
             let initial = launcher::parse_launch_args(std::env::args().skip(1));
             if !initial.is_empty() {
-                if let Ok(mut queue) = app.state::<AppState>().launch_queue.lock() {
-                    queue.extend(initial);
+                if let Ok(mut queues) = app.state::<AppState>().launch_queue.lock() {
+                    queues.entry("main".to_string()).or_default().extend(initial);
                 }
             }
             // Browser-level shortcuts (Ctrl+F find bar, Ctrl+P print, F5) would hijack
@@ -56,14 +111,11 @@ pub fn run() {
         })
         .manage(AppState {
             pty: Arc::new(Mutex::new(HashMap::new())),
-            watcher: Mutex::new(None),
-            tsc: TscState {
-                pid: Arc::new(Mutex::new(None)),
-                seq: Arc::new(AtomicU64::new(0)),
-                spawn_lock: Arc::new(Mutex::new(())),
-            },
-            search: search::SearchState::new(),
-            launch_queue: Mutex::new(Vec::new()),
+            watchers: Mutex::new(HashMap::new()),
+            tsc: Mutex::new(HashMap::new()),
+            search: Mutex::new(HashMap::new()),
+            launch_queue: Mutex::new(HashMap::new()),
+            pending_projects: Mutex::new(HashMap::new()),
             git_locks: state::shared_git_locks(),
         })
         .invoke_handler(tauri::generate_handler![
@@ -109,18 +161,22 @@ pub fn run() {
             system::open_external_url,
             jumplist::sync_jump_list,
             launcher::take_launch_targets,
+            open_project_window,
+            take_window_project,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build Balsa")
-        .run(|app, event| {
-            if let tauri::RunEvent::Exit = event {
-                let state = app.state::<AppState>();
-                if let Ok(mut guard) = state.tsc.pid.lock() {
-                    if let Some(pid) = guard.take() {
-                        tsc::kill_pid_tree(pid);
-                    }
-                }
-                pty::kill_all(&state);
+        .run(|app, event| match event {
+            tauri::RunEvent::WindowEvent {
+                label,
+                event: tauri::WindowEvent::Destroyed,
+                ..
+            } => {
+                app.state::<AppState>().cleanup_window(&label);
             }
+            tauri::RunEvent::Exit => {
+                app.state::<AppState>().shutdown();
+            }
+            _ => {}
         });
 }

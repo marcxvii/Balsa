@@ -90,6 +90,18 @@ impl SearchState {
         let old_pid = previous.and_then(|p| p.cancel());
         (version, token, old_pid)
     }
+
+    /// Cancels whichever search is active for this window and returns its child pid, if any.
+    pub fn cancel(&self) -> Option<u32> {
+        let previous = {
+            let mut guard = match self.active.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            guard.take()
+        };
+        previous.and_then(|p| p.cancel())
+    }
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -516,9 +528,11 @@ pub async fn search_text(
     case_sensitive: bool,
     include: Option<String>,
     exclude: Option<String>,
+    window: tauri::WebviewWindow,
     state: tauri::State<'_, crate::state::AppState>,
 ) -> Result<SearchResult, String> {
-    let (_version, token, old_pid) = state.search.begin();
+    let search = state.search_for(window.label());
+    let (_version, token, old_pid) = search.begin();
     if let Some(pid) = old_pid {
         tokio::task::spawn_blocking(move || kill_pid_tree(pid));
     }

@@ -27,7 +27,7 @@ import {
   openInWebStorm,
   openPushDialog,
 } from "../lib/gitActions";
-import { closeProject, openProject } from "../lib/projectActions";
+import { closeProject, openFavoriteProject } from "../lib/projectActions";
 import { normalizeFavoritePath, useApp } from "../lib/store";
 import { BranchMenu } from "./BranchMenu";
 import { ThemeMenu } from "./ThemeMenu";
@@ -157,7 +157,7 @@ export function TopBar() {
                       className="flex min-w-0 flex-1 items-center gap-2 px-1.5 py-1.5 text-left"
                       onClick={() => {
                         setMenuOpen(false);
-                        if (p !== projectRoot) void openProject(p);
+                        void openFavoriteProject(p);
                       }}
                     >
                       <span className="flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[4px] bg-accent/15 text-[10px] font-bold text-accent">

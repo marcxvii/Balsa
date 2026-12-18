@@ -2,7 +2,7 @@ import { useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Clock, FolderGit2, FolderOpen, Plus, Star, X } from "lucide-react";
 import { basename } from "../lib/fileActions";
-import { openProject } from "../lib/projectActions";
+import { openFavoriteProject, openProject } from "../lib/projectActions";
 import { normalizeFavoritePath, useApp } from "../lib/store";
 import { ThemeMenu } from "./ThemeMenu";
 
@@ -168,7 +168,7 @@ export function Welcome() {
                     path={p}
                     busy={busy}
                     removeTitle="从常用项目移除"
-                    onOpen={() => void openPath(p)}
+                    onOpen={() => void openFavoriteProject(p)}
                     onRemove={() => removeFavorite(p)}
                   />
                 </div>

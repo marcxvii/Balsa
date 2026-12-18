@@ -15,7 +15,7 @@ use crate::scripts::detect_pm_for_dir;
 use crate::state::AppState;
 use crate::util::{decode_output, hide_console, hide_console_tokio, normalize_rel};
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct TscState {
     pub pid: Arc<Mutex<Option<u32>>>,
     pub seq: Arc<AtomicU64>,
@@ -400,12 +400,17 @@ pub fn parse_tsc_output(raw: &str, root: &Path) -> Vec<Diagnostic> {
 }
 
 #[tauri::command]
-pub async fn tsc_check(root: String, state: State<'_, AppState>) -> Result<TsCheckResult, String> {
+pub async fn tsc_check(
+    root: String,
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<TsCheckResult, String> {
     let start = Instant::now();
     let root_path = PathBuf::from(&root);
-    let pid_slot = state.tsc.pid.clone();
-    let seq_counter = state.tsc.seq.clone();
-    let spawn_lock = state.tsc.spawn_lock.clone();
+    let tsc_state = state.tsc_for(window.label());
+    let pid_slot = tsc_state.pid.clone();
+    let seq_counter = tsc_state.seq.clone();
+    let spawn_lock = tsc_state.spawn_lock.clone();
 
     let detect_root = root_path.clone();
     let umi = tokio::task::spawn_blocking(move || detect_umi(&detect_root))
@@ -541,9 +546,13 @@ pub async fn tsc_check(root: String, state: State<'_, AppState>) -> Result<TsChe
 }
 
 #[tauri::command]
-pub async fn tsc_cancel(state: State<'_, AppState>) -> Result<(), String> {
-    state.tsc.seq.fetch_add(1, Ordering::SeqCst);
-    let pid = state.tsc.pid.lock().ok().and_then(|mut guard| guard.take());
+pub async fn tsc_cancel(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let tsc_state = state.tsc_for(window.label());
+    tsc_state.seq.fetch_add(1, Ordering::SeqCst);
+    let pid = tsc_state.pid.lock().ok().and_then(|mut guard| guard.take());
     if let Some(pid) = pid {
         let _ = tokio::task::spawn_blocking(move || kill_pid_tree(pid)).await;
     }

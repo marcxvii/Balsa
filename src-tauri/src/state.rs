@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use notify::RecommendedWatcher;
@@ -8,7 +9,7 @@ use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 use crate::launcher::LaunchTarget;
 use crate::pty::PtySession;
 use crate::search::SearchState;
-use crate::tsc::TscState;
+use crate::tsc::{kill_pid_tree, TscState};
 
 #[derive(Default)]
 pub struct GitLocks {
@@ -50,10 +51,78 @@ pub fn shared_git_locks() -> Arc<GitLocks> {
 
 pub struct AppState {
     pub pty: Arc<Mutex<HashMap<String, PtySession>>>,
-    pub watcher: Mutex<Option<RecommendedWatcher>>,
-    pub tsc: TscState,
-    pub search: SearchState,
-    pub launch_queue: Mutex<Vec<LaunchTarget>>,
+    pub watchers: Mutex<HashMap<String, RecommendedWatcher>>,
+    pub tsc: Mutex<HashMap<String, TscState>>,
+    pub search: Mutex<HashMap<String, Arc<SearchState>>>,
+    pub launch_queue: Mutex<HashMap<String, Vec<LaunchTarget>>>,
+    pub pending_projects: Mutex<HashMap<String, String>>,
     #[allow(dead_code)]
     pub git_locks: Arc<GitLocks>,
+}
+
+impl AppState {
+    pub fn tsc_for(&self, label: &str) -> TscState {
+        let mut map = self.tsc.lock().unwrap_or_else(|e| e.into_inner());
+        map.entry(label.to_string()).or_default().clone()
+    }
+
+    pub fn search_for(&self, label: &str) -> Arc<SearchState> {
+        let mut map = self.search.lock().unwrap_or_else(|e| e.into_inner());
+        map.entry(label.to_string())
+            .or_insert_with(|| Arc::new(SearchState::new()))
+            .clone()
+    }
+
+    pub fn cleanup_window(&self, label: &str) {
+        if let Ok(mut map) = self.watchers.lock() {
+            map.remove(label);
+        }
+        let tsc = self.tsc.lock().ok().and_then(|mut map| map.remove(label));
+        if let Some(tsc) = tsc {
+            tsc.seq.fetch_add(1, Ordering::SeqCst);
+            let pid = tsc.pid.lock().ok().and_then(|mut g| g.take());
+            if let Some(pid) = pid {
+                kill_pid_tree(pid);
+            }
+        }
+        let search = self.search.lock().ok().and_then(|mut map| map.remove(label));
+        if let Some(search) = search {
+            if let Some(pid) = search.cancel() {
+                kill_pid_tree(pid);
+            }
+        }
+        if let Ok(mut map) = self.launch_queue.lock() {
+            map.remove(label);
+        }
+        if let Ok(mut map) = self.pending_projects.lock() {
+            map.remove(label);
+        }
+        crate::pty::kill_owner(self, label);
+    }
+
+    pub fn shutdown(&self) {
+        let tscs: Vec<TscState> = self
+            .tsc
+            .lock()
+            .map(|mut map| map.drain().map(|(_, v)| v).collect())
+            .unwrap_or_default();
+        for tsc in tscs {
+            tsc.seq.fetch_add(1, Ordering::SeqCst);
+            let pid = tsc.pid.lock().ok().and_then(|mut g| g.take());
+            if let Some(pid) = pid {
+                kill_pid_tree(pid);
+            }
+        }
+        let searches: Vec<Arc<SearchState>> = self
+            .search
+            .lock()
+            .map(|mut map| map.drain().map(|(_, v)| v).collect())
+            .unwrap_or_default();
+        for search in searches {
+            if let Some(pid) = search.cancel() {
+                kill_pid_tree(pid);
+            }
+        }
+        crate::pty::kill_all(self);
+    }
 }

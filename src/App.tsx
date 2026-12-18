@@ -17,6 +17,7 @@ import { Welcome } from "./components/Welcome";
 import { closeTab, ensureFileList, saveTab } from "./lib/fileActions";
 import { doPull, openBranchMenu, openCommitPanel, openPushDialog } from "./lib/gitActions";
 import { initLaunchHandling } from "./lib/launchActions";
+import { openPendingWindowProject } from "./lib/projectActions";
 import { getState, refreshJumpList, useApp } from "./lib/store";
 import { terminalManager } from "./lib/terminals";
 
@@ -78,6 +79,7 @@ export default function App() {
       if (disposed) fn();
       else unlisten = fn;
     });
+    void openPendingWindowProject();
     refreshJumpList();
     return () => {
       disposed = true;

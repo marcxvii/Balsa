@@ -2,7 +2,7 @@ import { listen } from "@tauri-apps/api/event";
 import type { LaunchTarget } from "../types";
 import { api } from "./api";
 import { openFile, normalizePath } from "./fileActions";
-import { openProject } from "./projectActions";
+import { openProject, openProjectInNewWindow } from "./projectActions";
 import { getState } from "./store";
 
 function slashPath(p: string): string {
@@ -36,7 +36,11 @@ export async function handleLaunchTargets(targets: LaunchTarget[]): Promise<void
     if (target.is_dir) {
       const current = getState().projectRoot;
       if (current && normalizePath(current) === normalizePath(path)) continue;
-      await openProject(path);
+      if (current) {
+        await openProjectInNewWindow(path);
+      } else {
+        await openProject(path);
+      }
       continue;
     }
     const currentRoot = getState().projectRoot;

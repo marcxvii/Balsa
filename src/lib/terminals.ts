@@ -365,7 +365,7 @@ class TerminalManager {
     const root = s.projectRoot;
     if (!root) return null;
     this.seq += 1;
-    const id = `term-${Date.now().toString(36)}-${this.seq}`;
+    const id = `term-${Date.now().toString(36)}-${this.seq}-${Math.random().toString(36).slice(2, 8)}`;
     const cwd = (opts.cwd || root).replace(/[\\/]+$/, "") || root;
     const title = opts.title || `终端 ${s.terminals.length + 1}`;
     const shellPath = opts.shell !== undefined ? opts.shell : s.selectedShell || null;
