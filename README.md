@@ -117,7 +117,7 @@ npm run build          # 仅构建前端（tsc --noEmit && vite build）
 cargo test --manifest-path src-tauri/Cargo.toml   # 运行 Rust 单元测试
 ```
 
-> 说明：`scripts/run-tauri.mjs` 只是在调用 Tauri CLI 前把本机 `~/.local/mingw/mingw64/bin`（若存在）加入 `PATH`，以兼容 Windows GNU 工具链；其他机器上等价于直接运行 `npx tauri dev` / `npx tauri build`。
+> 说明：`scripts/run-tauri.mjs` 只是在调用 Tauri CLI 前把本机 `~/.cargo/bin` 和 `~/.local/mingw/mingw64/bin`（若存在）加入 `PATH`，保证在没配置过 Rust 环境变量的终端里也能直接跑；其他机器上等价于直接运行 `npx tauri dev` / `npx tauri build`。
 
 ## 快捷键
 
