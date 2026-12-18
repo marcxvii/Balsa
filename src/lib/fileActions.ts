@@ -1,7 +1,8 @@
 import { api } from "./api";
 import { dropEditorCache, flushTab } from "./cm";
+import { scheduleGitRefresh } from "./gitActions";
 import { getState, nextTabId, type EditorTab } from "./store";
-import type { DiffNavInfo, DiffResult } from "../types";
+import type { DiffNavInfo, DiffResult, DirEntryInfo } from "../types";
 import { scheduleTscCheck, shouldRerunTscForPath } from "./tscActions";
 
 const isWindows = typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent);
@@ -309,4 +310,141 @@ export function scheduleTreeRefresh(): void {
   treeTimer = window.setTimeout(() => {
     void refreshLoadedDirs();
   }, 180);
+}
+
+function isUnder(path: string, normBase: string): boolean {
+  const norm = normalizePath(path);
+  return norm === normBase || norm.startsWith(normBase + "/");
+}
+
+export async function refreshTree(remap?: { from: string; to: string }): Promise<void> {
+  const s = getState();
+  const root = s.projectRoot;
+  if (!root) return;
+  let expandedDirs = s.expandedDirs;
+  if (remap) {
+    const next: Record<string, boolean> = {};
+    for (const [k, v] of Object.entries(s.expandedDirs)) {
+      if (k === remap.from) next[remap.to] = v;
+      else if (k.startsWith(remap.from + "/")) next[remap.to + k.slice(remap.from.length)] = v;
+      else next[k] = v;
+    }
+    expandedDirs = next;
+  }
+  const keys = new Set<string>([""]);
+  for (const [k, v] of Object.entries(expandedDirs)) if (v) keys.add(k);
+  const results = await Promise.all(
+    [...keys].map(async (key) => {
+      try {
+        return [key, await api.listDir(root, key)] as const;
+      } catch {
+        return [key, null] as const;
+      }
+    }),
+  );
+  if (getState().projectRoot !== root) return;
+  const dirCache: Record<string, DirEntryInfo[]> = {};
+  const liveExpanded: Record<string, boolean> = {};
+  for (const [key, entries] of results) {
+    if (entries) {
+      dirCache[key] = entries;
+      if (expandedDirs[key]) liveExpanded[key] = true;
+    }
+  }
+  getState().patch({ dirCache, expandedDirs: liveExpanded, fileListLoaded: false });
+  scheduleGitRefresh(50);
+}
+
+export async function createTreeEntry(parentDir: string, name: string, kind: "file" | "dir"): Promise<boolean> {
+  const s = getState();
+  const root = s.projectRoot;
+  if (!root) return false;
+  const rel = parentDir ? `${parentDir}/${name}` : name;
+  try {
+    if (kind === "file") await api.createFile(root, rel);
+    else await api.createDir(root, rel);
+  } catch (e) {
+    getState().toast(String(e), "error");
+    return false;
+  }
+  if (getState().projectRoot !== root) return false;
+  if (kind === "dir") {
+    getState().patch({ expandedDirs: { ...getState().expandedDirs, [rel]: true } });
+  }
+  await refreshTree();
+  if (kind === "file") {
+    const existing = getState().tabs.find((t) => t.kind === "file" && normalizePath(t.path) === normalizePath(rel));
+    if (existing) {
+      await reloadTabFromDisk(existing.id, true);
+      getState().activateTab(existing.id);
+    } else {
+      await openFile(rel);
+    }
+  }
+  return true;
+}
+
+export async function renameTreePath(oldRel: string, newName: string): Promise<boolean> {
+  const s = getState();
+  const root = s.projectRoot;
+  if (!root) return false;
+  const dir = dirname(oldRel);
+  const newRel = dir ? `${dir}/${newName}` : newName;
+  if (newRel === oldRel) return true;
+  try {
+    await api.renamePath(root, oldRel, newRel);
+  } catch (e) {
+    getState().toast(String(e), "error");
+    return false;
+  }
+  if (getState().projectRoot !== root) return false;
+  const normOld = normalizePath(oldRel);
+  for (const t of getState().tabs) {
+    if (t.kind !== "file") continue;
+    const normTab = normalizePath(t.path);
+    if (normTab === normOld) {
+      getState().patchTab(t.id, { path: newRel, title: basename(newRel) });
+    } else if (normTab.startsWith(normOld + "/")) {
+      getState().patchTab(t.id, { path: newRel + t.path.slice(oldRel.length) });
+    }
+  }
+  await refreshTree({ from: oldRel, to: newRel });
+  getState().toast(`已重命名为 ${newName}`, "success");
+  return true;
+}
+
+export async function deleteTreePath(rel: string, isDir: boolean): Promise<boolean> {
+  const s = getState();
+  const root = s.projectRoot;
+  if (!root) return false;
+  const normRel = normalizePath(rel);
+  const affected = getState().tabs.filter((t) => t.kind === "file" && isUnder(t.path, normRel));
+  const dirty = affected.filter((t) => t.content !== t.savedContent);
+  const label = isDir ? `文件夹「${basename(rel)}」及其全部内容` : `文件「${basename(rel)}」`;
+  const dirtyNote =
+    dirty.length > 0
+      ? `\n\n以下已打开的文件有未保存的修改，删除后这些修改也会丢失：\n${dirty.map((t) => t.title).join("、")}`
+      : "";
+  const ok = await getState().confirmAction({
+    title: isDir ? "删除文件夹？" : "删除文件？",
+    message: `确定要永久删除${label}吗？此操作无法通过 Balsa 撤销。${dirtyNote}`,
+    confirmLabel: "永久删除",
+    danger: true,
+  });
+  if (!ok || getState().projectRoot !== root) return false;
+  try {
+    await api.deletePath(root, rel);
+  } catch (e) {
+    getState().toast(String(e), "error");
+    return false;
+  }
+  if (getState().projectRoot !== root) return false;
+  for (const t of getState().tabs) {
+    if (t.kind !== "file" || !isUnder(t.path, normRel)) continue;
+    dropEditorCache(t.id);
+    getState().closeTabState(t.id);
+  }
+  await refreshTree();
+  getState().toast(`已删除 ${basename(rel)}`, "success");
+  return true;
 }

@@ -22,6 +22,10 @@ export const api = {
   readFile: (root: string, rel: string) => invoke<ReadFileResult>("read_file", { root, rel }),
   writeFile: (root: string, rel: string, content: string, eol: "lf" | "crlf") =>
     invoke<WriteFileResult>("write_file", { root, rel, content, eol }),
+  createFile: (root: string, rel: string) => invoke<string>("create_file", { root, rel }),
+  createDir: (root: string, rel: string) => invoke<string>("create_dir", { root, rel }),
+  renamePath: (root: string, rel: string, newRel: string) => invoke<string>("rename_path", { root, rel, newRel }),
+  deletePath: (root: string, rel: string) => invoke<void>("delete_path", { root, rel }),
   listFiles: (root: string) => invoke<string[]>("list_files", { root }),
   searchText: (
     root: string,

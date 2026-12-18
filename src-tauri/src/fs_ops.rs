@@ -139,6 +139,95 @@ pub fn write_file(
     })
 }
 
+fn validate_rel(rel: &str) -> Result<String, String> {
+    let rel = normalize_rel(rel);
+    if rel.is_empty() {
+        return Err("路径不能为空".to_string());
+    }
+    if rel == ".git" || rel.starts_with(".git/") {
+        return Err("不允许操作 .git 目录".to_string());
+    }
+    for seg in rel.split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." || seg.contains(':') {
+            return Err(format!("非法路径: {}", rel));
+        }
+    }
+    Ok(rel)
+}
+
+fn ensure_parent_dir(abs: &Path, rel: &str) -> Result<(), String> {
+    match abs.parent() {
+        Some(p) if p.is_dir() => Ok(()),
+        _ => Err(format!("上级目录不存在: {}", rel)),
+    }
+}
+
+#[tauri::command]
+pub fn create_file(root: String, rel: String) -> Result<String, String> {
+    let rel = validate_rel(&rel)?;
+    let abs = rel_to_abs(&root, &rel);
+    if fs::symlink_metadata(&abs).is_ok() {
+        return Err(format!("{} 已存在", rel));
+    }
+    ensure_parent_dir(&abs, &rel)?;
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&abs)
+        .map_err(|e| format!("新建文件 {} 失败: {}", rel, e))?;
+    Ok(rel)
+}
+
+#[tauri::command]
+pub fn create_dir(root: String, rel: String) -> Result<String, String> {
+    let rel = validate_rel(&rel)?;
+    let abs = rel_to_abs(&root, &rel);
+    if fs::symlink_metadata(&abs).is_ok() {
+        return Err(format!("{} 已存在", rel));
+    }
+    ensure_parent_dir(&abs, &rel)?;
+    fs::create_dir(&abs).map_err(|e| format!("新建目录 {} 失败: {}", rel, e))?;
+    Ok(rel)
+}
+
+#[tauri::command]
+pub fn rename_path(root: String, rel: String, new_rel: String) -> Result<String, String> {
+    let rel = validate_rel(&rel)?;
+    let new_rel = validate_rel(&new_rel)?;
+    if rel == new_rel {
+        return Ok(new_rel);
+    }
+    if new_rel.starts_with(&format!("{}/", rel)) {
+        return Err("不能把目录移动到它自身内部".to_string());
+    }
+    let from = rel_to_abs(&root, &rel);
+    let to = rel_to_abs(&root, &new_rel);
+    fs::symlink_metadata(&from).map_err(|e| format!("无法访问 {}: {}", rel, e))?;
+    let case_only = from
+        .to_string_lossy()
+        .to_lowercase()
+        == to.to_string_lossy().to_lowercase();
+    if !case_only && fs::symlink_metadata(&to).is_ok() {
+        return Err(format!("目标 {} 已存在", new_rel));
+    }
+    ensure_parent_dir(&to, &new_rel)?;
+    fs::rename(&from, &to).map_err(|e| format!("重命名 {} 失败: {}", rel, e))?;
+    Ok(new_rel)
+}
+
+#[tauri::command]
+pub fn delete_path(root: String, rel: String) -> Result<(), String> {
+    let rel = validate_rel(&rel)?;
+    let abs = rel_to_abs(&root, &rel);
+    let meta = fs::symlink_metadata(&abs).map_err(|e| format!("无法访问 {}: {}", rel, e))?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        fs::remove_file(&abs).map_err(|e| format!("删除 {} 失败: {}", rel, e))?;
+    } else {
+        fs::remove_dir_all(&abs).map_err(|e| format!("删除目录 {} 失败: {}", rel, e))?;
+    }
+    Ok(())
+}
+
 /// Recursively collect project files (relative paths, forward slashes), skipping heavy/ignored dirs.
 pub fn collect_files(root: &Path) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -193,6 +282,99 @@ pub fn list_files(root: String) -> Result<Vec<String>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let dir = std::env::temp_dir().join(format!(
+                "balsa-fs-{}-{}-{}-{}",
+                name,
+                std::process::id(),
+                nanos,
+                COUNTER.fetch_add(1, Ordering::SeqCst)
+            ));
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+        fn root(&self) -> String {
+            self.0.to_string_lossy().to_string()
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn create_and_delete_file_and_dir() {
+        let td = TempDir::new("create");
+        let root = td.root();
+        assert_eq!(create_file(root.clone(), "src/a.ts".into()).unwrap_err(), "上级目录不存在: src/a.ts");
+        assert_eq!(create_dir(root.clone(), "src".into()).unwrap(), "src");
+        assert_eq!(create_file(root.clone(), "src/a.ts".into()).unwrap(), "src/a.ts");
+        assert!(td.0.join("src").join("a.ts").is_file());
+        assert!(create_file(root.clone(), "src/a.ts".into()).is_err());
+        assert!(create_dir(root.clone(), "src".into()).is_err());
+
+        fs::write(td.0.join("src").join("a.ts"), "hi").unwrap();
+        delete_path(root.clone(), "src/a.ts".into()).unwrap();
+        assert!(!td.0.join("src").join("a.ts").exists());
+
+        fs::write(td.0.join("src").join("b.ts"), "hi").unwrap();
+        delete_path(root.clone(), "src".into()).unwrap();
+        assert!(!td.0.join("src").exists());
+        assert!(delete_path(root.clone(), "src".into()).is_err());
+    }
+
+    #[test]
+    fn rename_file_and_dir() {
+        let td = TempDir::new("rename");
+        let root = td.root();
+        fs::create_dir_all(td.0.join("src").join("sub")).unwrap();
+        fs::write(td.0.join("src").join("sub").join("x.ts"), "1").unwrap();
+        fs::write(td.0.join("src").join("y.ts"), "2").unwrap();
+
+        assert_eq!(rename_path(root.clone(), "src/y.ts".into(), "src/z.ts".into()).unwrap(), "src/z.ts");
+        assert!(td.0.join("src").join("z.ts").is_file());
+        assert!(!td.0.join("src").join("y.ts").exists());
+
+        assert_eq!(rename_path(root.clone(), "src".into(), "app".into()).unwrap(), "app");
+        assert!(td.0.join("app").join("sub").join("x.ts").is_file());
+        assert!(!td.0.join("src").exists());
+
+        assert_eq!(rename_path(root.clone(), "app/z.ts".into(), "app/z.ts".into()).unwrap(), "app/z.ts");
+    }
+
+    #[test]
+    fn rejects_existing_and_bad_paths() {
+        let td = TempDir::new("reject");
+        let root = td.root();
+        fs::create_dir_all(td.0.join("dir").join("sub")).unwrap();
+        fs::write(td.0.join("a.ts"), "a").unwrap();
+        fs::write(td.0.join("b.ts"), "b").unwrap();
+
+        assert!(rename_path(root.clone(), "a.ts".into(), "b.ts".into()).is_err());
+        assert!(rename_path(root.clone(), "dir".into(), "dir/sub/x".into()).is_err());
+        assert!(create_file(root.clone(), "../escape.ts".into()).is_err());
+        assert!(create_file(root.clone(), "dir/../../escape.ts".into()).is_err());
+        assert!(create_dir(root.clone(), ".git".into()).is_err());
+        assert!(delete_path(root.clone(), "".into()).is_err());
+        assert!(delete_path(root.clone(), ".git/config".into()).is_err());
+        assert!(create_file(root.clone(), "C:/escape.ts".into()).is_err());
+        assert!(td.0.parent().unwrap().join("escape.ts").exists() == false);
+    }
 
     #[test]
     fn eol_roundtrip_preserves_crlf() {

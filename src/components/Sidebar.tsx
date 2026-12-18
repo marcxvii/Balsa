@@ -24,7 +24,7 @@ export function Sidebar() {
         className="chrome-surface flex min-w-0 shrink-0 flex-col border-r border-border bg-panel select-none"
         style={{ width }}
       >
-        {view !== "git" && (
+        {view !== "git" && view !== "files" && (
           <div className="flex h-8 shrink-0 items-center justify-between border-b border-border px-3 text-[11px] font-semibold uppercase tracking-wider text-muted">
             <span>{TITLES[view]}</span>
           </div>
