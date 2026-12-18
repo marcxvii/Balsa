@@ -358,44 +358,53 @@ export function FileEditor({ tab }: { tab: EditorTab }) {
           </button>
         </div>
       )}
-      {tab.error && (
-        <div className="shrink-0 whitespace-pre-wrap border-b border-danger/40 bg-danger-bg px-3 py-2 text-[12px] text-danger selectable">
-          无法打开文件：
-          {tab.error}
+      {tab.error ? (
+        <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto p-6">
+          <div className="w-full max-w-[540px] rounded-xl border border-danger/30 bg-danger-bg px-5 py-4 text-[12.5px] leading-relaxed text-danger selectable">
+            <div className="mb-1.5 flex items-center gap-2 text-[13px] font-semibold">
+              <TriangleAlert size={15} className="shrink-0" />
+              无法以文本方式打开文件
+            </div>
+            <div className="whitespace-pre-wrap">{tab.error}</div>
+            <div className="mt-2.5 text-[11.5px] text-secondary">
+              该标签处于只读保护状态，Balsa 不会改写磁盘上的原文件。
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div className="relative min-h-0 flex-1 overflow-hidden">
+          <div ref={hostRef} className="absolute inset-0 overflow-hidden" />
+          {gotoOpen && (
+            <form
+              className="popover fade-in absolute right-3 top-2 z-20 flex items-center gap-1.5 px-2 py-1.5"
+              onSubmit={submitGotoLine}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  closeGotoLine();
+                }
+              }}
+            >
+              <span className="whitespace-nowrap text-[11.5px] text-secondary">跳转到行</span>
+              <input
+                autoFocus
+                aria-label="行号"
+                className="field h-6 w-24 px-1.5 font-mono text-[12px]"
+                placeholder={`1 – ${viewRef.current?.state.doc.lines ?? 1}`}
+                value={gotoValue}
+                onChange={(e) => setGotoValue(e.target.value)}
+              />
+            </form>
+          )}
+          {tab.loading && (
+            <div className="absolute inset-0 flex items-center justify-center gap-2 bg-editor text-[12.5px] text-muted">
+              <Loader2 size={14} className="spin" />
+              正在读取文件…
+            </div>
+          )}
         </div>
       )}
-      <div className="relative min-h-0 flex-1 overflow-hidden">
-        <div ref={hostRef} className="absolute inset-0 overflow-hidden" />
-        {gotoOpen && (
-          <form
-            className="popover fade-in absolute right-3 top-2 z-20 flex items-center gap-1.5 px-2 py-1.5"
-            onSubmit={submitGotoLine}
-            onKeyDown={(e) => {
-              if (e.key === "Escape") {
-                e.preventDefault();
-                e.stopPropagation();
-                closeGotoLine();
-              }
-            }}
-          >
-            <span className="whitespace-nowrap text-[11.5px] text-secondary">跳转到行</span>
-            <input
-              autoFocus
-              aria-label="行号"
-              className="field h-6 w-24 px-1.5 font-mono text-[12px]"
-              placeholder={`1 – ${viewRef.current?.state.doc.lines ?? 1}`}
-              value={gotoValue}
-              onChange={(e) => setGotoValue(e.target.value)}
-            />
-          </form>
-        )}
-        {tab.loading && (
-          <div className="absolute inset-0 flex items-center justify-center gap-2 bg-editor text-[12.5px] text-muted">
-            <Loader2 size={14} className="spin" />
-            正在读取文件…
-          </div>
-        )}
-      </div>
       <div className="flex h-7 shrink-0 items-center gap-2 border-t border-border bg-panel px-2.5 text-[11.5px] text-muted select-none">
         <span className="min-w-0 truncate font-mono" title={tab.path}>
           {tab.path}

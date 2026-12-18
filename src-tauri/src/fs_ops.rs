@@ -66,6 +66,44 @@ pub fn list_dir(root: String, rel: String) -> Result<Vec<DirEntryInfo>, String> 
     Ok(entries)
 }
 
+fn sniff_utf16_or_32(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0xFF, 0xFE, 0x00, 0x00]) {
+        return Some("UTF-32 LE");
+    }
+    if bytes.starts_with(&[0x00, 0x00, 0xFE, 0xFF]) {
+        return Some("UTF-32 BE");
+    }
+    if bytes.starts_with(&[0xFF, 0xFE]) {
+        return Some("UTF-16 LE");
+    }
+    if bytes.starts_with(&[0xFE, 0xFF]) {
+        return Some("UTF-16 BE");
+    }
+    // BOM-less UTF-16: ASCII-heavy content leaves a NUL in every other byte.
+    let sample = &bytes[..bytes.len().min(4096)];
+    if sample.len() >= 4 {
+        let pairs = sample.len() / 2;
+        let mut even_zero = 0usize;
+        let mut odd_zero = 0usize;
+        for i in 0..pairs {
+            if sample[i * 2] == 0 {
+                even_zero += 1;
+            }
+            if sample[i * 2 + 1] == 0 {
+                odd_zero += 1;
+            }
+        }
+        let threshold = pairs * 3 / 10;
+        if odd_zero > threshold && even_zero * 4 < odd_zero {
+            return Some("UTF-16 LE");
+        }
+        if even_zero > threshold && odd_zero * 4 < even_zero {
+            return Some("UTF-16 BE");
+        }
+    }
+    None
+}
+
 #[tauri::command]
 pub fn read_file(root: String, rel: String) -> Result<ReadFileResult, String> {
     let rel = normalize_rel(&rel);
@@ -82,10 +120,25 @@ pub fn read_file(root: String, rel: String) -> Result<ReadFileResult, String> {
         ));
     }
     let bytes = fs::read(&abs).map_err(|e| format!("无法读取文件 {}: {}", rel, e))?;
-    if is_binary(&bytes) {
-        return Err(format!("{} 是二进制文件，无法作为文本预览", rel));
+    if let Some(enc) = sniff_utf16_or_32(&bytes) {
+        return Err(format!(
+            "{} 不是 UTF-8 编码（检测到 {}），为避免写坏原文件，已禁止编辑和保存。请在 WebStorm 中打开处理。",
+            rel, enc
+        ));
     }
-    let content = String::from_utf8_lossy(&bytes).to_string();
+    let content = match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(err) => {
+            let bytes = err.into_bytes();
+            if is_binary(&bytes) {
+                return Err(format!("{} 是二进制文件，无法作为文本预览", rel));
+            }
+            return Err(format!(
+                "{} 不是 UTF-8 编码（可能是 GBK / ANSI 等），为避免写坏原文件，已禁止编辑和保存。请在 WebStorm 中打开处理。",
+                rel
+            ));
+        }
+    };
     let eol = detect_eol(&content);
     Ok(ReadFileResult {
         path: rel,
@@ -374,6 +427,32 @@ mod tests {
         assert!(delete_path(root.clone(), ".git/config".into()).is_err());
         assert!(create_file(root.clone(), "C:/escape.ts".into()).is_err());
         assert!(td.0.parent().unwrap().join("escape.ts").exists() == false);
+    }
+
+    #[test]
+    fn read_file_rejects_non_utf8() {
+        let td = TempDir::new("encoding");
+        let root = td.root();
+        fs::write(td.0.join("ok.ts"), "const a = '你好';\r\n").unwrap();
+        let ok = read_file(root.clone(), "ok.ts".into()).unwrap();
+        assert_eq!(ok.content, "const a = '你好';\n");
+        assert_eq!(ok.eol, "crlf");
+
+        fs::write(td.0.join("gbk.txt"), [0xC4, 0xE3, 0xBA, 0xC3]).unwrap();
+        let err = read_file(root.clone(), "gbk.txt".into()).unwrap_err();
+        assert!(err.contains("不是 UTF-8"), "{}", err);
+
+        fs::write(td.0.join("le.txt"), [0xFF, 0xFE, b'a', 0, b'b', 0]).unwrap();
+        let err = read_file(root.clone(), "le.txt".into()).unwrap_err();
+        assert!(err.contains("UTF-16 LE"), "{}", err);
+
+        fs::write(td.0.join("le_nobom.txt"), [b'a', 0, b'b', 0, b'c', 0, b'd', 0]).unwrap();
+        let err = read_file(root.clone(), "le_nobom.txt".into()).unwrap_err();
+        assert!(err.contains("UTF-16 LE"), "{}", err);
+
+        fs::write(td.0.join("bin.dat"), [0x89, b'P', b'N', b'G', 0, 0, 0, 0]).unwrap();
+        let err = read_file(root.clone(), "bin.dat".into()).unwrap_err();
+        assert!(err.contains("二进制"), "{}", err);
     }
 
     #[test]

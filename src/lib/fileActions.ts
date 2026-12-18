@@ -84,7 +84,7 @@ export async function openFile(
     });
   } catch (e) {
     if (!getState().tabs.some((t) => t.id === id)) return;
-    getState().patchTab(id, { loading: false, error: String(e) });
+    getState().patchTab(id, { loading: false, error: String(e), editMode: false });
   }
 }
 
@@ -132,7 +132,7 @@ export async function saveTab(tabId: string): Promise<boolean> {
   const tab = s.tabs.find((t) => t.id === tabId);
   if (!root || !tab || tab.kind !== "file") return false;
   if (!tab.editMode) return false;
-  if (tab.loading) return false;
+  if (tab.loading || tab.error) return false;
   const contentToSave = tab.content;
   try {
     const res = await api.writeFile(root, tab.path, contentToSave, tab.eol);
@@ -174,7 +174,7 @@ export async function closeTab(tabId: string): Promise<void> {
 
 export function toggleEditMode(tabId: string): void {
   const tab = getState().tabs.find((t) => t.id === tabId);
-  if (!tab || tab.kind !== "file") return;
+  if (!tab || tab.kind !== "file" || tab.loading || tab.error) return;
   getState().patchTab(tabId, { editMode: !tab.editMode });
 }
 
@@ -226,7 +226,7 @@ export async function reloadTabFromDisk(tabId: string, force = false): Promise<v
   } catch (e) {
     const cur = getState().tabs.find((t) => t.id === tabId);
     if (!cur) return;
-    getState().patchTab(tabId, { error: String(e), loading: false });
+    getState().patchTab(tabId, { error: String(e), loading: false, editMode: false });
   }
 }
 
