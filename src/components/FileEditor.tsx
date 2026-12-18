@@ -1,6 +1,8 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { openSearchPanel } from "@codemirror/search";
+import { Transaction } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { Loader2, Pencil, Save, TriangleAlert } from "lucide-react";
+import { Hash, Loader2, Pencil, Save, Search, TriangleAlert } from "lucide-react";
 import {
   buildScriptGutter,
   createFileState,
@@ -8,6 +10,7 @@ import {
   getCachedEditorState,
   readOnlyCompartment,
   readOnlyExtension,
+  registerTabFlush,
   scriptGutterCompartment,
   setCachedEditorState,
   type EditorCallbacks,
@@ -37,16 +40,60 @@ function jumpTo(view: EditorView, lineNo: number, column: number | null) {
   view.focus();
 }
 
+const SYNC_DELAY_MS = 140;
+
 export function FileEditor({ tab }: { tab: EditorTab }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const revRef = useRef(tab.rev);
+  const savedContentRef = useRef(tab.savedContent);
+  savedContentRef.current = tab.savedContent;
   const suppressRef = useRef(false);
+  const syncTimerRef = useRef<number | null>(null);
+  const pendingSyncRef = useRef(false);
+  const [dirty, setDirty] = useState(
+    !tab.loading && !tab.error && tab.content !== tab.savedContent,
+  );
+  const [gotoOpen, setGotoOpen] = useState(false);
+  const [gotoValue, setGotoValue] = useState("");
 
   const tsResult = useApp((s) => s.tsResult);
   const packages = useApp((s) => s.packages);
   const tabId = tab.id;
   const path = tab.path;
+
+  const flushContent = () => {
+    if (syncTimerRef.current != null) {
+      window.clearTimeout(syncTimerRef.current);
+      syncTimerRef.current = null;
+    }
+    const view = viewRef.current;
+    if (!view || !pendingSyncRef.current) return;
+    pendingSyncRef.current = false;
+    const doc = view.state.doc.toString();
+    getState().patchTab(tabId, { content: doc });
+    setDirty(doc !== savedContentRef.current);
+  };
+
+  const openGotoLine = () => {
+    if (tab.loading || tab.error) return;
+    setGotoValue("");
+    setGotoOpen(true);
+  };
+
+  const closeGotoLine = () => {
+    setGotoOpen(false);
+    viewRef.current?.focus();
+  };
+
+  const submitGotoLine = (e: FormEvent) => {
+    e.preventDefault();
+    const view = viewRef.current;
+    const match = gotoValue.trim().match(/^(\d+)(?:[:,\s]+(\d+))?$/);
+    if (!view || !match) return;
+    jumpTo(view, Number(match[1]), match[2] ? Number(match[2]) : null);
+    setGotoOpen(false);
+  };
 
   // Mount / unmount the CodeMirror view (once content is loaded).
   useEffect(() => {
@@ -58,9 +105,12 @@ export function FileEditor({ tab }: { tab: EditorTab }) {
 
     revRef.current = cur.rev;
     const callbacks: EditorCallbacks = {
-      onDocChange: (doc) => {
+      onDocChange: () => {
         if (suppressRef.current) return;
-        getState().patchTab(tabId, { content: doc });
+        pendingSyncRef.current = true;
+        setDirty(true);
+        if (syncTimerRef.current != null) window.clearTimeout(syncTimerRef.current);
+        syncTimerRef.current = window.setTimeout(flushContent, SYNC_DELAY_MS);
       },
       onCursor: (line, column) => {
         getState().patch({ cursor: { line, column } });
@@ -80,9 +130,12 @@ export function FileEditor({ tab }: { tab: EditorTab }) {
       });
     const view = new EditorView({ state, parent: host });
     viewRef.current = view;
+    const unregisterFlush = registerTabFlush(tabId, flushContent);
     view.focus();
 
     return () => {
+      flushContent();
+      unregisterFlush();
       setCachedEditorState(tabId, view.state, revRef.current);
       view.destroy();
       viewRef.current = null;
@@ -90,6 +143,24 @@ export function FileEditor({ tab }: { tab: EditorTab }) {
     // Only recreate the view when loading/error state flips for this tab.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tabId, tab.loading, tab.error]);
+
+  // Sync the dirty flag after saves / reloads replace savedContent.
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view || tab.loading || tab.error) return;
+    if (!pendingSyncRef.current) {
+      setDirty(view.state.doc.toString() !== tab.savedContent);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab.savedContent]);
+
+  // Status bar cursor position opens the go-to-line dialog.
+  useEffect(() => {
+    const onGoto = () => openGotoLine();
+    window.addEventListener("balsa:goto-line", onGoto);
+    return () => window.removeEventListener("balsa:goto-line", onGoto);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab.loading, tab.error]);
 
   // Apply content revisions coming from outside the editor (reload / discard).
   useEffect(() => {
@@ -104,11 +175,14 @@ export function FileEditor({ tab }: { tab: EditorTab }) {
       try {
         view.dispatch({
           changes: { from: 0, to: view.state.doc.length, insert: cur.content },
+          annotations: Transaction.addToHistory.of(false),
         });
       } finally {
         suppressRef.current = false;
       }
     }
+    pendingSyncRef.current = false;
+    setDirty(false);
     setCachedEditorState(tabId, view.state, cur.rev);
   }, [tab.rev, tabId]);
 
@@ -164,9 +238,8 @@ export function FileEditor({ tab }: { tab: EditorTab }) {
     getState().patchTab(tabId, { jumpLine: null, jumpColumn: null });
   }, [tab.jumpSeq, tab.jumpLine, tab.jumpColumn, tab.loading, tabId]);
 
-  const dirty = !tab.loading && !tab.error && tab.content !== tab.savedContent;
-
   const exitEditMode = async () => {
+    flushContent();
     const cur = getState().tabs.find((t) => t.id === tabId);
     if (!cur) return;
     if (cur.content !== cur.savedContent) {
@@ -190,7 +263,25 @@ export function FileEditor({ tab }: { tab: EditorTab }) {
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-editor">
+    <div
+      className="flex h-full min-h-0 flex-col bg-editor"
+      onKeyDownCapture={(e) => {
+        if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
+          const key = e.key.toLowerCase();
+          if (key === "g") {
+            e.preventDefault();
+            e.stopPropagation();
+            openGotoLine();
+          } else if (key === "f") {
+            const view = viewRef.current;
+            if (!view) return;
+            e.preventDefault();
+            e.stopPropagation();
+            openSearchPanel(view);
+          }
+        }
+      }}
+    >
       {tab.externalChange && (
         <div className="flex shrink-0 items-center gap-2 border-b border-warn/40 bg-warn-bg px-3 py-1.5 text-[12px] text-warn select-none">
           <TriangleAlert size={14} className="shrink-0" />
@@ -222,6 +313,29 @@ export function FileEditor({ tab }: { tab: EditorTab }) {
       )}
       <div className="relative min-h-0 flex-1 overflow-hidden">
         <div ref={hostRef} className="absolute inset-0 overflow-hidden" />
+        {gotoOpen && (
+          <form
+            className="popover fade-in absolute right-3 top-2 z-20 flex items-center gap-1.5 px-2 py-1.5"
+            onSubmit={submitGotoLine}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                closeGotoLine();
+              }
+            }}
+          >
+            <span className="whitespace-nowrap text-[11.5px] text-secondary">跳转到行</span>
+            <input
+              autoFocus
+              aria-label="行号"
+              className="field h-6 w-24 px-1.5 font-mono text-[12px]"
+              placeholder={`1 – ${viewRef.current?.state.doc.lines ?? 1}`}
+              value={gotoValue}
+              onChange={(e) => setGotoValue(e.target.value)}
+            />
+          </form>
+        )}
         {tab.loading && (
           <div className="absolute inset-0 flex items-center justify-center gap-2 bg-editor text-[12.5px] text-muted">
             <Loader2 size={14} className="spin" />
@@ -240,6 +354,25 @@ export function FileEditor({ tab }: { tab: EditorTab }) {
         )}
         {dirty && <span className="shrink-0 text-warn">● 未保存</span>}
         <span className="ml-auto flex shrink-0 items-center gap-1.5">
+          <button
+            className="icon-btn h-5 w-5"
+            onClick={() => {
+              const view = viewRef.current;
+              if (view) openSearchPanel(view);
+            }}
+            disabled={tab.loading || !!tab.error}
+            title="查找 / 替换 (Ctrl+F)"
+          >
+            <Search size={12} />
+          </button>
+          <button
+            className="icon-btn h-5 w-5"
+            onClick={openGotoLine}
+            disabled={tab.loading || !!tab.error}
+            title="跳转到行 (Ctrl+G)"
+          >
+            <Hash size={12} />
+          </button>
           {!tab.editMode ? (
             <button
               className="btn btn-xs"

@@ -60,9 +60,13 @@ export function StatusBar() {
                 </>
               )}
             </span>
-            <span className="font-mono" title="光标位置">
+            <button
+              className="rounded px-1 py-0.5 font-mono hover:bg-hover"
+              title="跳转到行 (Ctrl+G)"
+              onClick={() => window.dispatchEvent(new Event("balsa:goto-line"))}
+            >
               行 {cursor.line}, 列 {cursor.column}
-            </span>
+            </button>
           </>
         )}
 

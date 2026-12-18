@@ -19,12 +19,23 @@ import {
 import { lintGutter, setDiagnostics, type Diagnostic as CmLintDiagnostic } from "@codemirror/lint";
 import { getChunks, MergeView, unifiedMergeView, type Chunk } from "@codemirror/merge";
 import {
+  closeSearchPanel,
+  findNext,
+  findPrevious,
+  highlightSelectionMatches,
+  openSearchPanel,
+  search,
+  selectNextOccurrence,
+  selectSelectionMatches,
+} from "@codemirror/search";
+import {
   Compartment,
   EditorState,
   RangeSetBuilder,
   type Extension,
 } from "@codemirror/state";
 import {
+  crosshairCursor,
   drawSelection,
   dropCursor,
   EditorView,
@@ -35,6 +46,8 @@ import {
   highlightSpecialChars,
   keymap,
   lineNumbers,
+  rectangularSelection,
+  type KeyBinding,
 } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 import type { Diagnostic, DiffResult, PackageScript } from "../types";
@@ -137,7 +150,96 @@ const baseEditorTheme = EditorView.theme({
   ".cm-mergeView": { height: "100%" },
   ".cm-mergeViewEditors": { height: "100%" },
   ".cm-merge-revert": { display: "none" },
+  ".cm-panels.cm-panels-top": { borderBottom: "none" },
+  ".cm-search": {
+    display: "flex",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: "4px 6px",
+    padding: "6px 10px",
+    fontFamily: "var(--font-ui)",
+    fontSize: "12px",
+    background: "var(--bg-panel)",
+    borderBottom: "1px solid var(--border-color)",
+  },
+  ".cm-search br": { display: "none" },
+  ".cm-search .cm-textfield": {
+    height: "24px",
+    padding: "0 8px",
+    borderRadius: "6px",
+    border: "1px solid var(--border-color)",
+    background: "var(--bg-input)",
+    color: "var(--text-primary)",
+    fontFamily: "var(--font-mono)",
+    fontSize: "12px",
+    outline: "none",
+  },
+  ".cm-search .cm-textfield:focus": { borderColor: "var(--accent)" },
+  ".cm-search .cm-button": {
+    height: "24px",
+    padding: "0 8px",
+    borderRadius: "6px",
+    border: "1px solid var(--border-color)",
+    background: "var(--bg-elev)",
+    backgroundImage: "none",
+    color: "var(--text-primary)",
+    fontSize: "11.5px",
+  },
+  ".cm-search .cm-button:hover": { background: "var(--bg-hover)", borderColor: "var(--border-strong)" },
+  ".cm-search label": {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "3px",
+    color: "var(--text-secondary)",
+    fontSize: "11.5px",
+    whiteSpace: "nowrap",
+  },
+  ".cm-search input[type=checkbox]": { margin: "0", accentColor: "var(--accent)" },
+  ".cm-search button[name=close]": {
+    marginLeft: "auto",
+    width: "24px",
+    height: "24px",
+    borderRadius: "6px",
+    border: "none",
+    background: "transparent",
+    color: "var(--text-secondary)",
+    fontSize: "15px",
+    lineHeight: "1",
+  },
+  ".cm-search button[name=close]:hover": { background: "var(--bg-hover)", color: "var(--text-primary)" },
+  ".cm-searchMatch": { backgroundColor: "var(--accent-bg)", outline: "1px solid var(--accent)" },
+  ".cm-searchMatch.cm-searchMatch-selected": { backgroundColor: "var(--selection-bg)" },
+  ".cm-selectionMatch": { backgroundColor: "var(--accent-bg)" },
 });
+
+const zhPhrases: Record<string, string> = {
+  Find: "查找",
+  Replace: "替换",
+  next: "下一个",
+  previous: "上一个",
+  all: "全选",
+  "match case": "区分大小写",
+  regexp: "正则",
+  "by word": "全词匹配",
+  replace: "替换",
+  "replace all": "全部替换",
+  close: "关闭",
+  "current match": "当前匹配",
+  "on line": "位于行",
+  "replaced match on line $": "已替换第 $ 行的匹配项",
+  "replaced $ matches": "已替换 $ 处匹配项",
+};
+
+// Mod-g is reserved for the editor's go-to-line dialog, so searchKeymap is inlined without its Mod-g binding.
+const fileSearchKeymap: readonly KeyBinding[] = [
+  { key: "Mod-f", run: openSearchPanel, scope: "editor search-panel" },
+  { key: "F3", run: findNext, shift: findPrevious, scope: "editor search-panel", preventDefault: true },
+  { key: "Escape", run: closeSearchPanel, scope: "editor search-panel" },
+  { key: "Mod-Shift-l", run: selectSelectionMatches },
+  { key: "Mod-d", run: selectNextOccurrence, preventDefault: true },
+];
+
+const LARGE_FILE_LIMIT = 2 * 1024 * 1024;
 
 export function languageForPath(path: string): Extension {
   const lower = path.toLowerCase();
@@ -215,7 +317,7 @@ function jsxAutoClose(path: string): Extension {
 }
 
 export interface EditorCallbacks {
-  onDocChange?: (doc: string) => void;
+  onDocChange?: () => void;
   onUpdate?: (state: EditorState) => void;
   onCursor?: (line: number, column: number) => void;
 }
@@ -226,6 +328,7 @@ export function createFileState(opts: {
   editMode: boolean;
   callbacks: EditorCallbacks;
 }): EditorState {
+  const large = opts.doc.length > LARGE_FILE_LIMIT;
   return EditorState.create({
     doc: opts.doc,
     extensions: [
@@ -239,18 +342,30 @@ export function createFileState(opts: {
       bracketMatching(),
       closeBrackets(),
       highlightActiveLine(),
+      highlightSelectionMatches(),
+      EditorState.allowMultipleSelections.of(true),
+      rectangularSelection(),
+      crosshairCursor(),
       indentUnit.of("  "),
       syntaxHighlighting(highlightStyle),
       baseEditorTheme,
       lintGutter(),
+      search({ top: true }),
+      EditorState.phrases.of(zhPhrases),
       readOnlyCompartment.of(readOnlyExtension(opts.editMode)),
       scriptGutterCompartment.of([]),
-      keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...historyKeymap, indentWithTab]),
-      languageForPath(opts.path),
-      jsxAutoClose(opts.path),
+      keymap.of([
+        ...closeBracketsKeymap,
+        ...fileSearchKeymap,
+        ...defaultKeymap,
+        ...historyKeymap,
+        indentWithTab,
+      ]),
+      large ? [] : languageForPath(opts.path),
+      large ? [] : jsxAutoClose(opts.path),
       EditorView.updateListener.of((update) => {
         opts.callbacks.onUpdate?.(update.state);
-        if (update.docChanged) opts.callbacks.onDocChange?.(update.state.doc.toString());
+        if (update.docChanged) opts.callbacks.onDocChange?.();
         if (update.selectionSet || update.docChanged) {
           const head = update.state.selection.main.head;
           const line = update.state.doc.lineAt(head);
@@ -474,4 +589,17 @@ export function dropEditorCache(tabId: string): void {
 
 export function clearEditorCache(): void {
   editorCache.clear();
+}
+
+const flushHandlers = new Map<string, () => void>();
+
+export function registerTabFlush(tabId: string, flush: () => void): () => void {
+  flushHandlers.set(tabId, flush);
+  return () => {
+    if (flushHandlers.get(tabId) === flush) flushHandlers.delete(tabId);
+  };
+}
+
+export function flushTab(tabId: string): void {
+  flushHandlers.get(tabId)?.();
 }

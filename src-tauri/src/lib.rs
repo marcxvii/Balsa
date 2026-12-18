@@ -14,12 +14,25 @@ use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 
 use state::AppState;
-use tauri::Manager;
+use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 use tsc::TscState;
 
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            // Browser-level shortcuts (Ctrl+F find bar, Ctrl+P print, F5) would hijack
+            // the editor's own shortcut handling.
+            WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+                .title("Balsa")
+                .inner_size(1440.0, 900.0)
+                .min_inner_size(960.0, 620.0)
+                .resizable(true)
+                .center()
+                .browser_accelerator_keys(false)
+                .build()?;
+            Ok(())
+        })
         .manage(AppState {
             pty: Mutex::new(HashMap::new()),
             watcher: Mutex::new(None),

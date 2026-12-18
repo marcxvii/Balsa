@@ -1,5 +1,5 @@
 import { api } from "./api";
-import { dropEditorCache } from "./cm";
+import { dropEditorCache, flushTab } from "./cm";
 import { getState, nextTabId, type EditorTab } from "./store";
 import type { DiffNavInfo, DiffResult } from "../types";
 import { scheduleTscCheck, shouldRerunTscForPath } from "./tscActions";
@@ -120,6 +120,7 @@ export function openDiffTab(
 }
 
 export async function saveTab(tabId: string): Promise<boolean> {
+  flushTab(tabId);
   const s = getState();
   const root = s.projectRoot;
   const tab = s.tabs.find((t) => t.id === tabId);
@@ -148,6 +149,7 @@ export async function saveTab(tabId: string): Promise<boolean> {
 }
 
 export async function closeTab(tabId: string): Promise<void> {
+  flushTab(tabId);
   const tab = getState().tabs.find((t) => t.id === tabId);
   if (!tab) return;
   if (tab.kind === "file" && tab.content !== tab.savedContent) {
@@ -170,6 +172,7 @@ export function toggleEditMode(tabId: string): void {
 }
 
 export async function reloadTabFromDisk(tabId: string, force = false): Promise<void> {
+  flushTab(tabId);
   const s = getState();
   const root = s.projectRoot;
   if (!root) return;
