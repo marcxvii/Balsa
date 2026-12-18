@@ -15,6 +15,7 @@ import { Toasts } from "./components/Toasts";
 import { TopBar } from "./components/TopBar";
 import { Welcome } from "./components/Welcome";
 import { closeTab, ensureFileList, saveTab } from "./lib/fileActions";
+import { api } from "./lib/api";
 import { doPull, openBranchMenu, openCommitPanel, openPushDialog } from "./lib/gitActions";
 import { initLaunchHandling } from "./lib/launchActions";
 import { openPendingWindowProject } from "./lib/projectActions";
@@ -59,6 +60,7 @@ function ProjectLayout() {
 
 export default function App() {
   const projectRoot = useApp((s) => s.projectRoot);
+  const projectName = useApp((s) => s.projectName);
   const theme = useApp((s) => s.theme);
   const bottomVisible = useApp((s) => s.bottomVisible);
   const editorFontSize = useApp((s) => s.editorFontSize);
@@ -67,6 +69,12 @@ export default function App() {
     document.documentElement.dataset.theme = theme;
     terminalManager.setTheme(theme);
   }, [theme]);
+
+  useEffect(() => {
+    const title = projectRoot ? projectName || projectRoot : "Balsa";
+    document.title = title;
+    if ("__TAURI_INTERNALS__" in window) void api.setWindowTitle(title).catch(() => undefined);
+  }, [projectRoot, projectName]);
 
   useEffect(() => {
     document.documentElement.style.setProperty("--editor-font-size", `${editorFontSize}px`);

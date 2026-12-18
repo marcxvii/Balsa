@@ -66,6 +66,7 @@ export const api = {
   unwatchProject: () => invoke<void>("unwatch_project"),
   openProjectWindow: (root: string) => invoke<void>("open_project_window", { root }),
   takeWindowProject: () => invoke<string | null>("take_window_project"),
+  setWindowTitle: (title: string) => invoke<void>("set_window_title", { title }),
 
   scanPackages: (root: string) => invoke<PackageInfo[]>("scan_packages", { root }),
 

@@ -45,7 +45,7 @@ async fn open_project_window(
         .filter(|n| !n.is_empty())
         .unwrap_or_else(|| root.clone());
     let built = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App("index.html".into()))
-        .title(format!("Balsa — {}", name))
+        .title(name)
         .inner_size(1440.0, 900.0)
         .min_inner_size(960.0, 620.0)
         .resizable(true)
@@ -59,6 +59,11 @@ async fn open_project_window(
         return Err(format!("创建新窗口失败: {}", e));
     }
     Ok(())
+}
+
+#[tauri::command]
+fn set_window_title(window: tauri::WebviewWindow, title: String) -> Result<(), String> {
+    window.set_title(&title).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -164,6 +169,7 @@ pub fn run() {
             launcher::take_launch_targets,
             open_project_window,
             take_window_project,
+            set_window_title,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build Balsa")
