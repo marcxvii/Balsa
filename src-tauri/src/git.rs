@@ -310,40 +310,38 @@ fn parse_status_porcelain(stdout: &str) -> GitStatus {
     st
 }
 
-async fn git_path_exists(root: &Path, name: &str) -> bool {
-    let Ok(out) = run_git(root, &sv(&["rev-parse", "--git-path", name])).await else {
-        return false;
-    };
-    if !out.success {
-        return false;
-    }
-    let raw = out.stdout.trim();
-    if raw.is_empty() {
-        return false;
-    }
-    let p = Path::new(raw);
-    let abs = if p.is_absolute() {
-        p.to_path_buf()
-    } else {
-        root.join(p)
-    };
-    abs.exists()
-}
-
 async fn detect_operation(root: &Path) -> Option<String> {
-    if git_path_exists(root, "MERGE_HEAD").await {
-        return Some("merge".to_string());
+    const CHECKS: [(&str, &str); 5] = [
+        ("MERGE_HEAD", "merge"),
+        ("rebase-merge", "rebase"),
+        ("rebase-apply", "rebase"),
+        ("CHERRY_PICK_HEAD", "cherry-pick"),
+        ("REVERT_HEAD", "revert"),
+    ];
+    let mut args = Vec::with_capacity(1 + CHECKS.len() * 2);
+    args.push("rev-parse".to_string());
+    for (name, _) in CHECKS {
+        args.push("--git-path".to_string());
+        args.push(name.to_string());
     }
-    if git_path_exists(root, "rebase-merge").await
-        || git_path_exists(root, "rebase-apply").await
-    {
-        return Some("rebase".to_string());
+    let out = run_git(root, &args).await.ok()?;
+    if !out.success {
+        return None;
     }
-    if git_path_exists(root, "CHERRY_PICK_HEAD").await {
-        return Some("cherry-pick".to_string());
-    }
-    if git_path_exists(root, "REVERT_HEAD").await {
-        return Some("revert".to_string());
+    for (line, (_, op)) in out.stdout.lines().zip(CHECKS.iter()) {
+        let raw = line.trim();
+        if raw.is_empty() {
+            continue;
+        }
+        let p = Path::new(raw);
+        let abs = if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            root.join(p)
+        };
+        if abs.exists() {
+            return Some((*op).to_string());
+        }
     }
     None
 }

@@ -17,7 +17,6 @@ use crate::util::hide_console;
 
 const FRAME_DATA: u8 = 0;
 const FRAME_EXIT: u8 = 1;
-const FRAME_ERROR: u8 = 2;
 const MAX_FRAME_BYTES: usize = 48 * 1024;
 const FLUSH_INTERVAL_MS: u64 = 12;
 const READER_BUFFER_LIMIT: usize = 512 * 1024;
