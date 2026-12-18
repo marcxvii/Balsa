@@ -154,6 +154,7 @@ const savedSettings = loadJson("balsa.settings", {
   tsAuto: true,
   scriptsSort: "definition" as "definition" | "alphabetical",
   pmOverrides: {} as Record<string, string>,
+  editorFontSize: 13,
 });
 const savedRecent = loadJson<string[]>("balsa.recent", []);
 const savedShell = (() => {
@@ -170,6 +171,7 @@ export function persistSettings(s: AppState) {
     tsAuto: s.tsAuto,
     scriptsSort: s.scriptsSort,
     pmOverrides: s.pmOverrides,
+    editorFontSize: s.editorFontSize,
   });
 }
 
@@ -209,6 +211,8 @@ export interface AppState {
   bottomVisible: boolean;
   bottomHeight: number;
   bottomTab: BottomTab;
+  settingsOpen: boolean;
+  editorFontSize: number;
 
   // explorer
   dirCache: Record<string, DirEntryInfo[]>;
@@ -317,6 +321,7 @@ export interface AppState {
   setScriptsSort: (value: "definition" | "alphabetical") => void;
   setPmOverride: (dir: string, pm: string | null) => void;
   setSelectedShell: (path: string | null) => void;
+  setEditorFontSize: (size: number) => void;
 
   // layout persistence
   persistLayout: () => void;
@@ -334,6 +339,8 @@ export const useApp = create<AppState>((set, get) => ({
   bottomVisible: layout.bottomVisible !== false,
   bottomHeight: Math.min(720, Math.max(120, Number(layout.bottomHeight) || 230)),
   bottomTab: "terminal",
+  settingsOpen: false,
+  editorFontSize: Math.min(24, Math.max(10, Number(savedSettings.editorFontSize) || 13)),
 
   dirCache: {},
   expandedDirs: {},
@@ -522,6 +529,12 @@ export const useApp = create<AppState>((set, get) => ({
       // ignore
     }
     set({ selectedShell: path });
+  },
+
+  setEditorFontSize: (size) => {
+    const clamped = Math.min(24, Math.max(10, Math.round(size)));
+    set({ editorFontSize: clamped });
+    persistSettings(get());
   },
 
   persistLayout: () => {

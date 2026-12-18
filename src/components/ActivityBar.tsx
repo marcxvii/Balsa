@@ -5,14 +5,15 @@ import { useApp, type SidebarView } from "../lib/store";
 interface Item {
   view: SidebarView;
   label: string;
+  shortcut: string;
   icon: typeof FolderTree;
 }
 
 const ITEMS: Item[] = [
-  { view: "files", label: "项目", icon: FolderTree },
-  { view: "git", label: "提交", icon: GitCommitVertical },
-  { view: "search", label: "全局搜索", icon: Search },
-  { view: "scripts", label: "脚本运行", icon: Play },
+  { view: "files", label: "项目", shortcut: "Alt+1", icon: FolderTree },
+  { view: "git", label: "提交", shortcut: "Alt+2", icon: GitCommitVertical },
+  { view: "search", label: "全局搜索", shortcut: "Alt+3", icon: Search },
+  { view: "scripts", label: "脚本运行", shortcut: "Alt+4", icon: Play },
 ];
 
 export function ActivityBar() {
@@ -62,7 +63,7 @@ export function ActivityBar() {
             className={`relative flex h-[34px] w-[34px] items-center justify-center rounded-md transition-colors ${
               active ? "bg-accent-bg text-accent" : "text-muted hover:bg-hover hover:text-primary"
             }`}
-            title={item.label}
+            title={`${item.label} (${item.shortcut})`}
             onClick={() => openSidebarView(item.view)}
           >
             <Icon size={18} strokeWidth={1.8} />

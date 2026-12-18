@@ -10,6 +10,7 @@ import {
   GitBranch,
   GitCommitVertical,
   Loader2,
+  Settings,
   Terminal,
   Upload,
   X,
@@ -280,6 +281,13 @@ export function TopBar() {
           }}
         >
           <Terminal size={15} />
+        </button>
+        <button
+          className="icon-btn"
+          title="设置 (Ctrl+,)"
+          onClick={() => patch({ settingsOpen: true })}
+        >
+          <Settings size={15} />
         </button>
         <ThemeMenu />
       </div>

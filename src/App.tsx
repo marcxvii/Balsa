@@ -7,12 +7,13 @@ import { DragHandle } from "./components/DragHandle";
 import { EditorArea } from "./components/EditorArea";
 import { PushDialog } from "./components/PushDialog";
 import { QuickOpen } from "./components/QuickOpen";
+import { SettingsDialog } from "./components/SettingsDialog";
 import { Sidebar } from "./components/Sidebar";
 import { StatusBar } from "./components/StatusBar";
 import { Toasts } from "./components/Toasts";
 import { TopBar } from "./components/TopBar";
 import { Welcome } from "./components/Welcome";
-import { ensureFileList, saveTab } from "./lib/fileActions";
+import { closeTab, ensureFileList, saveTab } from "./lib/fileActions";
 import { doPull, openBranchMenu, openCommitPanel, openPushDialog } from "./lib/gitActions";
 import { getState, useApp } from "./lib/store";
 import { terminalManager } from "./lib/terminals";
@@ -57,11 +58,16 @@ export default function App() {
   const projectRoot = useApp((s) => s.projectRoot);
   const theme = useApp((s) => s.theme);
   const bottomVisible = useApp((s) => s.bottomVisible);
+  const editorFontSize = useApp((s) => s.editorFontSize);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     terminalManager.setTheme(theme);
   }, [theme]);
+
+  useEffect(() => {
+    document.documentElement.style.setProperty("--editor-font-size", `${editorFontSize}px`);
+  }, [editorFontSize]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -128,6 +134,44 @@ export default function App() {
         e.preventDefault();
         e.stopPropagation();
         s.patch({ sidebarHidden: !s.sidebarHidden });
+        return;
+      }
+      if (mod && !e.shiftKey && !e.altKey && key === "," && !inTerminal) {
+        e.preventDefault();
+        e.stopPropagation();
+        s.patch({ settingsOpen: !s.settingsOpen });
+        return;
+      }
+      if (mod && !e.shiftKey && !e.altKey && key === "j" && !inInput && !inTerminal) {
+        if (!s.projectRoot) return;
+        e.preventDefault();
+        e.stopPropagation();
+        s.patch({ bottomVisible: !s.bottomVisible });
+        return;
+      }
+      if (mod && !e.shiftKey && !e.altKey && key === "w" && !inInput && !inTerminal) {
+        if (!s.projectRoot || !s.activeTabId) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const id = s.activeTabId;
+        void closeTab(id);
+        return;
+      }
+      if (mod && !e.altKey && !inTerminal && (key === "=" || key === "+" || key === "-" || key === "0")) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (key === "0") s.setEditorFontSize(13);
+        else if (key === "-") s.setEditorFontSize(s.editorFontSize - 1);
+        else s.setEditorFontSize(s.editorFontSize + 1);
+        return;
+      }
+      if (e.altKey && !mod && !e.shiftKey && /^[1-4]$/.test(key)) {
+        if (!s.projectRoot) return;
+        const views = ["files", "git", "search", "scripts"] as const;
+        e.preventDefault();
+        e.stopPropagation();
+        s.patch({ sidebarHidden: false, sidebarView: views[Number(key) - 1] });
+        return;
       }
     };
     window.addEventListener("keydown", onKey, true);
@@ -151,6 +195,7 @@ export default function App() {
       <ConflictDialog />
       <PushDialog />
       <ConfirmDialog />
+      <SettingsDialog />
       <Toasts />
     </>
   );
