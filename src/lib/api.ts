@@ -23,8 +23,14 @@ export const api = {
   writeFile: (root: string, rel: string, content: string) =>
     invoke<WriteFileResult>("write_file", { root, rel, content }),
   listFiles: (root: string) => invoke<string[]>("list_files", { root }),
-  searchText: (root: string, query: string, regex: boolean, caseSensitive: boolean) =>
-    invoke<SearchResult>("search_text", { root, query, regex, caseSensitive }),
+  searchText: (
+    root: string,
+    query: string,
+    regex: boolean,
+    caseSensitive: boolean,
+    include: string | null = null,
+    exclude: string | null = null,
+  ) => invoke<SearchResult>("search_text", { root, query, regex, caseSensitive, include, exclude }),
   watchProject: (root: string) => invoke<void>("watch_project", { root }),
   unwatchProject: () => invoke<void>("unwatch_project"),
 

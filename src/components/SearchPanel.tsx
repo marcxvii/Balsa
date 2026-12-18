@@ -1,7 +1,7 @@
-import { useEffect, useRef, type ReactNode } from "react";
-import { Loader2, Search, Regex } from "lucide-react";
+import { useEffect, useMemo, useRef, type ReactNode } from "react";
+import { FileSearch, Loader2, Search, Regex } from "lucide-react";
 import { api } from "../lib/api";
-import { openFile } from "../lib/fileActions";
+import { normalizePath, openFile } from "../lib/fileActions";
 import { getState, useApp } from "../lib/store";
 
 function Highlight({
@@ -43,6 +43,10 @@ export function SearchPanel() {
   const query = useApp((s) => s.searchQuery);
   const regex = useApp((s) => s.searchRegex);
   const caseSensitive = useApp((s) => s.searchCaseSensitive);
+  const include = useApp((s) => s.searchInclude);
+  const exclude = useApp((s) => s.searchExclude);
+  const openOnly = useApp((s) => s.searchOpenOnly);
+  const tabs = useApp((s) => s.tabs);
   const result = useApp((s) => s.searchResult);
   const loading = useApp((s) => s.searchLoading);
   const error = useApp((s) => s.searchError);
@@ -61,7 +65,14 @@ export function SearchPanel() {
     patch({ searchLoading: true, searchError: null });
     const timer = window.setTimeout(async () => {
       try {
-        const res = await api.searchText(root, q, regex, caseSensitive);
+        const res = await api.searchText(
+          root,
+          q,
+          regex,
+          caseSensitive,
+          include.trim() || null,
+          exclude.trim() || null,
+        );
         if (seq !== seqRef.current || getState().projectRoot !== root) return;
         patch({ searchResult: res, searchLoading: false });
       } catch (e) {
@@ -70,9 +81,23 @@ export function SearchPanel() {
       }
     }, 380);
     return () => window.clearTimeout(timer);
-  }, [root, query, regex, caseSensitive, patch]);
+  }, [root, query, regex, caseSensitive, include, exclude, patch]);
 
   const trimmed = query.trim();
+
+  const openPaths = useMemo(() => {
+    const set = new Set<string>();
+    for (const t of tabs) {
+      if (t.kind === "file") set.add(normalizePath(t.path));
+    }
+    return set;
+  }, [tabs]);
+
+  const visibleMatches = useMemo(() => {
+    const all = result?.matches ?? [];
+    if (!openOnly) return all;
+    return all.filter((m) => openPaths.has(normalizePath(m.path)));
+  }, [result, openOnly, openPaths]);
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -107,9 +132,35 @@ export function SearchPanel() {
             <Regex size={12} />
             .*
           </button>
-          <span className="ml-auto text-[11px] text-muted">
-            排除 node_modules / .git / dist / build / src/.umi
+          <button
+            className={`btn btn-xs ${openOnly ? "border-accent bg-accent-bg text-accent" : ""}`}
+            onClick={() => patch({ searchOpenOnly: !openOnly })}
+            title="仅显示当前已打开标签页中的匹配"
+          >
+            <FileSearch size={12} />
+            仅已打开
+          </button>
+          <span className="ml-auto text-[11px] text-muted" title="默认排除 node_modules / .git / dist / build / src/.umi">
+            默认排除依赖与产物
           </span>
+        </div>
+        <div className="grid grid-cols-2 gap-1.5">
+          <input
+            className="field h-6 px-2 font-mono text-[11px]"
+            placeholder="包含：src/**/*.{ts,tsx}"
+            value={include}
+            onChange={(e) => patch({ searchInclude: e.target.value })}
+            spellCheck={false}
+            title="包含路径模式（glob），多个用逗号分隔"
+          />
+          <input
+            className="field h-6 px-2 font-mono text-[11px]"
+            placeholder="排除：**/*.test.ts"
+            value={exclude}
+            onChange={(e) => patch({ searchExclude: e.target.value })}
+            spellCheck={false}
+            title="排除路径模式（glob），多个用逗号分隔"
+          />
         </div>
       </div>
 
@@ -125,17 +176,26 @@ export function SearchPanel() {
         ) : result ? (
           <>
             <div className="flex items-center gap-2 border-b border-border px-3 py-1.5 text-[11px] text-muted">
-              <span>{result.matches.length} 个匹配</span>
+              <span>
+                {visibleMatches.length} 个匹配
+                {openOnly && result.matches.length !== visibleMatches.length && (
+                  <span>（共 {result.matches.length}）</span>
+                )}
+              </span>
               <span className="badge badge-muted h-[16px] px-1.5 text-[10px]">
                 引擎 {result.engine}
               </span>
               {result.truncated && <span className="text-warn">结果过多，已截断</span>}
             </div>
-            {result.matches.length === 0 ? (
-              <div className="px-3 py-4 text-[12px] text-muted">没有找到匹配项</div>
+            {visibleMatches.length === 0 ? (
+              <div className="px-3 py-4 text-[12px] text-muted">
+                {openOnly && result.matches.length > 0
+                  ? "当前已打开的文件中没有匹配项"
+                  : "没有找到匹配项"}
+              </div>
             ) : (
               <div className="py-1">
-                {result.matches.map((m, i) => (
+                {visibleMatches.map((m, i) => (
                   <button
                     key={`${m.path}:${m.line}:${m.column}:${i}`}
                     className="block w-full px-3 py-1.5 text-left hover:bg-hover"

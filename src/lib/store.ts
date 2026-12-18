@@ -232,6 +232,9 @@ export interface AppState {
   searchQuery: string;
   searchRegex: boolean;
   searchCaseSensitive: boolean;
+  searchInclude: string;
+  searchExclude: string;
+  searchOpenOnly: boolean;
   searchResult: SearchResult | null;
   searchLoading: boolean;
   searchError: string | null;
@@ -356,6 +359,9 @@ export const useApp = create<AppState>((set, get) => ({
   searchQuery: "",
   searchRegex: false,
   searchCaseSensitive: false,
+  searchInclude: "",
+  searchExclude: "",
+  searchOpenOnly: false,
   searchResult: null,
   searchLoading: false,
   searchError: null,

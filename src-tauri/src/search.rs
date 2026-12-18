@@ -44,11 +44,133 @@ fn rg_result_path(value: &serde_json::Value) -> Option<String> {
     None
 }
 
+fn split_patterns(input: &Option<String>) -> Vec<String> {
+    let Some(raw) = input else { return Vec::new() };
+    raw.split([',', ';', '\n'])
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.replace('\\', "/"))
+        .collect()
+}
+
+struct GlobMatcher {
+    regexes: Vec<regex::Regex>,
+}
+
+impl GlobMatcher {
+    fn compile(patterns: &[String]) -> Result<Option<Self>, String> {
+        if patterns.is_empty() {
+            return Ok(None);
+        }
+        let mut regexes = Vec::with_capacity(patterns.len());
+        for p in patterns {
+            let re = regex::Regex::new(&glob_to_regex(p))
+                .map_err(|e| format!("路径模式无效（{}）: {}", p, e))?;
+            regexes.push(re);
+        }
+        Ok(Some(Self { regexes }))
+    }
+
+    fn matches(&self, path: &str) -> bool {
+        self.regexes.iter().any(|re| re.is_match(path))
+    }
+}
+
+fn glob_to_regex(pattern: &str) -> String {
+    let normalized = pattern.trim().trim_start_matches("./").trim_start_matches('/');
+    let has_slash = normalized.contains('/');
+    let mut out = String::from("^");
+    if !has_slash {
+        out.push_str("(?:.*/)?");
+    }
+    let chars: Vec<char> = normalized.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        match c {
+            '*' => {
+                if i + 1 < chars.len() && chars[i + 1] == '*' {
+                    if i + 2 < chars.len() && chars[i + 2] == '/' {
+                        out.push_str("(?:.*/)?");
+                        i += 3;
+                    } else {
+                        out.push_str(".*");
+                        i += 2;
+                    }
+                } else {
+                    out.push_str("[^/]*");
+                    i += 1;
+                }
+            }
+            '?' => {
+                out.push_str("[^/]");
+                i += 1;
+            }
+            '{' => {
+                let mut j = i + 1;
+                let mut depth = 1;
+                while j < chars.len() && depth > 0 {
+                    if chars[j] == '{' {
+                        depth += 1;
+                    } else if chars[j] == '}' {
+                        depth -= 1;
+                    }
+                    if depth > 0 {
+                        j += 1;
+                    }
+                }
+                if j < chars.len() && depth == 0 {
+                    let inner: String = chars[i + 1..j].iter().collect();
+                    let alts: Vec<String> = inner
+                        .split(',')
+                        .map(|alt| {
+                            alt.chars()
+                                .map(|ch| match ch {
+                                    '*' => "[^/]*".to_string(),
+                                    '?' => "[^/]".to_string(),
+                                    _ => regex::escape(&ch.to_string()),
+                                })
+                                .collect::<String>()
+                        })
+                        .collect();
+                    out.push_str("(?:");
+                    out.push_str(&alts.join("|"));
+                    out.push(')');
+                    i = j + 1;
+                } else {
+                    out.push_str("\\{");
+                    i += 1;
+                }
+            }
+            _ => {
+                out.push_str(&regex::escape(&c.to_string()));
+                i += 1;
+            }
+        }
+    }
+    out.push('$');
+    out
+}
+
+fn path_allowed(rel: &str, include: &Option<GlobMatcher>, exclude: &Option<GlobMatcher>) -> bool {
+    if let Some(ex) = exclude {
+        if ex.matches(rel) {
+            return false;
+        }
+    }
+    if let Some(inc) = include {
+        return inc.matches(rel);
+    }
+    true
+}
+
 fn search_with_rg(
     root: &Path,
     query: &str,
     regex: bool,
     case_sensitive: bool,
+    include: &[String],
+    exclude: &[String],
 ) -> Result<Option<SearchResult>, String> {
     let mut cmd = Command::new("rg");
     cmd.current_dir(root)
@@ -60,23 +182,35 @@ fn search_with_rg(
             "--max-filesize",
             "2M",
             "--hidden",
-        ])
-        .args([
-            "--glob",
-            "!**/node_modules/**",
-            "--glob",
-            "!**/.git/**",
-            "--glob",
-            "!**/dist/**",
-            "--glob",
-            "!**/build/**",
-            "--glob",
-            "!**/.umi/**",
-            "--glob",
-            "!**/.next/**",
-            "--glob",
-            "!**/coverage/**",
         ]);
+    // Later globs override earlier ones in ripgrep, so includes go before the default ignores.
+    for pattern in include {
+        cmd.args(["--glob", pattern.as_str()]);
+    }
+    cmd.args([
+        "--glob",
+        "!**/node_modules/**",
+        "--glob",
+        "!**/.git/**",
+        "--glob",
+        "!**/dist/**",
+        "--glob",
+        "!**/build/**",
+        "--glob",
+        "!**/.umi/**",
+        "--glob",
+        "!**/.next/**",
+        "--glob",
+        "!**/coverage/**",
+    ]);
+    for pattern in exclude {
+        let neg = if pattern.starts_with('!') {
+            pattern.clone()
+        } else {
+            format!("!{}", pattern)
+        };
+        cmd.args(["--glob", neg.as_str()]);
+    }
     if !regex {
         cmd.arg("--fixed-strings");
     }
@@ -171,7 +305,11 @@ fn search_native(
     query: &str,
     regex: bool,
     case_sensitive: bool,
+    include: &[String],
+    exclude: &[String],
 ) -> Result<SearchResult, String> {
+    let include_matcher = GlobMatcher::compile(include)?;
+    let exclude_matcher = GlobMatcher::compile(exclude)?;
     let compiled = if regex {
         Some(
             RegexBuilder::new(query)
@@ -189,6 +327,9 @@ fn search_native(
     let mut truncated = false;
 
     'files: for rel in collect_files(root) {
+        if !path_allowed(&rel, &include_matcher, &exclude_matcher) {
+            continue;
+        }
         let abs = root.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
         let Ok(meta) = fs::metadata(&abs) else { continue };
         if meta.len() > MAX_SEARCH_FILE_BYTES || meta.len() == 0 {
@@ -253,6 +394,8 @@ pub fn search_text(
     query: String,
     regex: bool,
     case_sensitive: bool,
+    include: Option<String>,
+    exclude: Option<String>,
 ) -> Result<SearchResult, String> {
     if query.is_empty() {
         return Ok(SearchResult {
@@ -265,8 +408,65 @@ pub fn search_text(
     if !path.is_dir() {
         return Err(format!("项目目录不存在: {}", root));
     }
-    if let Some(result) = search_with_rg(path, &query, regex, case_sensitive)? {
+    let include_patterns = split_patterns(&include);
+    let exclude_patterns = split_patterns(&exclude);
+    if let Some(result) = search_with_rg(
+        path,
+        &query,
+        regex,
+        case_sensitive,
+        &include_patterns,
+        &exclude_patterns,
+    )? {
         return Ok(result);
     }
-    search_native(path, &query, regex, case_sensitive)
+    search_native(
+        path,
+        &query,
+        regex,
+        case_sensitive,
+        &include_patterns,
+        &exclude_patterns,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn matches(pattern: &str, path: &str) -> bool {
+        let m = GlobMatcher::compile(&[pattern.to_string()]).unwrap().unwrap();
+        m.matches(path)
+    }
+
+    #[test]
+    fn glob_matches_basename_anywhere() {
+        assert!(matches("*.ts", "src/app.ts"));
+        assert!(matches("*.ts", "app.ts"));
+        assert!(!matches("*.ts", "src/app.tsx"));
+    }
+
+    #[test]
+    fn glob_respects_directories() {
+        assert!(matches("src/**/*.ts", "src/a/b/c.ts"));
+        assert!(matches("src/**/*.ts", "src/c.ts"));
+        assert!(!matches("src/**/*.ts", "lib/c.ts"));
+        assert!(matches("**/__tests__/**", "src/__tests__/x.ts"));
+    }
+
+    #[test]
+    fn glob_supports_brace_alternatives() {
+        assert!(matches("src/**/*.{ts,tsx}", "src/components/App.tsx"));
+        assert!(matches("src/**/*.{ts,tsx}", "src/main.ts"));
+        assert!(!matches("src/**/*.{ts,tsx}", "src/main.css"));
+    }
+
+    #[test]
+    fn include_exclude_combine() {
+        let inc = GlobMatcher::compile(&["src/**/*.ts".to_string()]).unwrap();
+        let exc = GlobMatcher::compile(&["**/*.test.ts".to_string()]).unwrap();
+        assert!(path_allowed("src/a.ts", &inc, &exc));
+        assert!(!path_allowed("src/a.test.ts", &inc, &exc));
+        assert!(!path_allowed("lib/a.ts", &inc, &exc));
+    }
 }
