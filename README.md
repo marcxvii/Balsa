@@ -162,6 +162,10 @@ balsa/
 - V1 不包含：LSP、Changelists、Shelf、交互式 Rebase、Submodule、GPG UI
 - 错误不吞：Git / tsc 等命令的完整原始输出直接展示
 
+## 路线图
+
+后续迭代方向与交接说明见 [ROADMAP.md](ROADMAP.md)。
+
 ## 备注
 
 - `src-tauri/Cargo.toml` 中库的 `crate-type` 为 `["staticlib", "rlib"]`：在 Windows GNU 工具链下构建 `cdylib` 会触发 `export ordinal too large` 链接错误，桌面应用构建无需 `cdylib`。
