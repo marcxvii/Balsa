@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,13 +17,57 @@ if (process.platform === "win32" && extraBins.length > 0) {
   env[key] = [...extraBins, env[key] ?? ""].filter(Boolean).join(path.delimiter);
 }
 
-const child = spawn(process.execPath, [cli, ...process.argv.slice(2)], {
+const args = process.argv.slice(2);
+const child = spawn(process.execPath, [cli, ...args], {
   cwd: root,
   env,
   stdio: "inherit",
 });
 
+function syncReleaseArtifacts() {
+  const bundleDir = path.join(root, "src-tauri", "target", "release", "bundle", "nsis");
+  const installers = existsSync(bundleDir)
+    ? readdirSync(bundleDir).filter((name) => name.endsWith("-setup.exe"))
+    : [];
+  if (installers.length === 0) {
+    throw new Error(`No NSIS installer found in ${bundleDir}`);
+  }
+
+  const version = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")).version;
+  const releaseDir = path.join(root, "release");
+  mkdirSync(releaseDir, { recursive: true });
+  for (const name of readdirSync(releaseDir)) {
+    if (/^Balsa_.*\.(exe|msi)$/.test(name) || name === "WebView2Loader.dll") {
+      rmSync(path.join(releaseDir, name), { force: true });
+    }
+  }
+
+  for (const name of installers) {
+    cpSync(path.join(bundleDir, name), path.join(releaseDir, name));
+  }
+  const exe = path.join(root, "src-tauri", "target", "release", "balsa.exe");
+  if (existsSync(exe)) {
+    cpSync(exe, path.join(releaseDir, `Balsa_${version}_x64_portable.exe`));
+  }
+  const webview = path.join(root, "src-tauri", "target", "release", "WebView2Loader.dll");
+  if (existsSync(webview)) {
+    cpSync(webview, path.join(releaseDir, "WebView2Loader.dll"));
+  }
+  console.log(`Synced release artifacts to ${releaseDir}`);
+}
+
 child.on("exit", (code, signal) => {
-  if (signal) process.kill(process.pid, signal);
-  else process.exit(code ?? 1);
+  if (signal) {
+    process.kill(process.pid, signal);
+    return;
+  }
+  if (code === 0 && args[0] === "build") {
+    try {
+      syncReleaseArtifacts();
+    } catch (err) {
+      console.error(err instanceof Error ? err.message : err);
+      process.exit(1);
+    }
+  }
+  process.exit(code ?? 1);
 });
