@@ -10,6 +10,7 @@ const SHORTCUTS: [string, string][] = [
   ["Ctrl+W", "关闭当前标签"],
   ["Ctrl+= / Ctrl+- / Ctrl+0", "调整 / 重置编辑器字号"],
   ["Ctrl+F / Ctrl+G", "编辑器内查找替换 / 跳转行号"],
+  ["Ctrl+E / Ctrl+S", "切换只读与编辑模式 / 保存当前文件"],
   ["Ctrl+K / Ctrl+Shift+K / Ctrl+T", "提交 / 推送 / 拉取"],
 ];
 

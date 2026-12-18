@@ -58,6 +58,7 @@ export function FileEditor({ tab }: { tab: EditorTab }) {
   );
   const [gotoOpen, setGotoOpen] = useState(false);
   const [gotoValue, setGotoValue] = useState("");
+  const readonlyHintAtRef = useRef(0);
 
   const tsResult = useApp((s) => s.tsResult);
   const packages = useApp((s) => s.packages);
@@ -264,6 +265,23 @@ export function FileEditor({ tab }: { tab: EditorTab }) {
     }
   };
 
+  const toggleEdit = () => {
+    if (tab.editMode) void exitEditMode();
+    else toggleEditMode(tabId);
+  };
+
+  useEffect(() => {
+    const onToggle = () => {
+      const cur = getState().tabs.find((t) => t.id === tabId);
+      if (!cur || cur.kind !== "file" || cur.loading || cur.error) return;
+      if (cur.editMode) void exitEditMode();
+      else toggleEditMode(tabId);
+    };
+    window.addEventListener("balsa:toggle-edit", onToggle);
+    return () => window.removeEventListener("balsa:toggle-edit", onToggle);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tabId]);
+
   return (
     <div
       className="flex h-full min-h-0 flex-col bg-editor"
@@ -280,6 +298,19 @@ export function FileEditor({ tab }: { tab: EditorTab }) {
             e.preventDefault();
             e.stopPropagation();
             openSearchPanel(view);
+          }
+        }
+        if (
+          !tab.editMode &&
+          e.key.length === 1 &&
+          !e.ctrlKey &&
+          !e.metaKey &&
+          !e.altKey
+        ) {
+          const now = Date.now();
+          if (now - readonlyHintAtRef.current > 2500) {
+            readonlyHintAtRef.current = now;
+            getState().toast("当前为只读模式，点击右下角「编辑」或按 Ctrl+E 进入编辑", "info");
           }
         }
       }}
@@ -350,9 +381,23 @@ export function FileEditor({ tab }: { tab: EditorTab }) {
           {tab.path}
         </span>
         {tab.editMode ? (
-          <span className="badge badge-warn shrink-0">编辑模式</span>
+          <button
+            className="badge badge-warn shrink-0 cursor-pointer"
+            onClick={toggleEdit}
+            disabled={tab.loading || !!tab.error}
+            title="点击退出编辑模式 (Ctrl+E)"
+          >
+            编辑模式
+          </button>
         ) : (
-          <span className="badge badge-muted shrink-0">只读</span>
+          <button
+            className="badge badge-muted shrink-0 cursor-pointer hover:text-primary"
+            onClick={toggleEdit}
+            disabled={tab.loading || !!tab.error}
+            title="点击进入编辑模式 (Ctrl+E)"
+          >
+            只读
+          </button>
         )}
         {dirty && <span className="shrink-0 text-warn">● 未保存</span>}
         <span className="ml-auto flex shrink-0 items-center gap-1.5">
@@ -380,7 +425,7 @@ export function FileEditor({ tab }: { tab: EditorTab }) {
               className="btn btn-xs"
               onClick={() => toggleEditMode(tabId)}
               disabled={tab.loading || !!tab.error}
-              title="切换到编辑模式"
+              title="切换到编辑模式 (Ctrl+E)"
             >
               <Pencil size={11} />
               编辑

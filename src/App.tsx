@@ -123,6 +123,15 @@ export default function App() {
         }
         return;
       }
+      if (mod && !e.shiftKey && !e.altKey && key === "e" && !inTerminal && !target?.closest?.("input, textarea, select")) {
+        const tab = s.tabs.find((t) => t.id === s.activeTabId);
+        if (tab && tab.kind === "file") {
+          e.preventDefault();
+          e.stopPropagation();
+          window.dispatchEvent(new Event("balsa:toggle-edit"));
+        }
+        return;
+      }
       if (e.key === "Escape" && s.quickOpen) {
         e.preventDefault();
         e.stopPropagation();
