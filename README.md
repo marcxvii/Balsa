@@ -68,7 +68,7 @@
 ### 分发与更新
 - 版本号单一来源：`npm run version:sync <version>` 同步 `package.json`、`package-lock.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`、`src-tauri/tauri.conf.json`；`npm run version:check` 校验一致
 - `.github/workflows/ci.yml`：push main / PR 时跑版本校验、`typecheck`、`build`、`cargo test`、`cargo clippy -- -D warnings`
-- `.github/workflows/release.yml`：推送 `v*` tag 用 `tauri-action` 构建 NSIS 安装包并发布 GitHub Release 与 `latest.json`；push main 构建滚动开发版 `main-latest`（不上传更新清单）
+- `.github/workflows/release.yml`：推送 `main` 自动递增补丁版本、跑构建与 Rust 测试、用 `tauri-action` 发布 GitHub Release 与 `latest.json`，并将版本号提交与 tag 推回仓库；纯文档改动自动跳过
 - Tauri 官方 `updater` 插件：设置面板中「检查更新 → 下载并安装 → 自动重启」，签名校验基于 `~/.tauri/balsa.key`（CI 使用仓库 Secret `TAURI_SIGNING_PRIVATE_KEY`）
 
 ## 技术栈

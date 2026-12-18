@@ -3,13 +3,12 @@ name: release
 on:
   push:
     branches: [main]
-    tags: ["v*"]
 
 permissions:
   contents: write
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-main
   cancel-in-progress: false
 
 jobs:
@@ -17,55 +16,103 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect relevant changes
+        id: changes
+        shell: pwsh
+        env:
+          EVENT_BEFORE: ${{ github.event.before }}
+          EVENT_AFTER: ${{ github.sha }}
+        run: |
+          $run = $true
+          $subject = git log -1 --pretty=%s
+          if ($subject -match '^chore\(release\):') { $run = $false }
+          if ($run -and $env:EVENT_BEFORE -and $env:EVENT_BEFORE -notmatch '^0+$') {
+            git cat-file -e $env:EVENT_BEFORE 2>$null
+            if ($LASTEXITCODE -eq 0) {
+              $files = git diff --name-only $env:EVENT_BEFORE $env:EVENT_AFTER
+              $relevant = $files | Where-Object { $_ -notmatch '^(ROADMAP\.md|VISION\.md|README\.md|CLAUDE\.md|\.github/)' }
+              if (-not $relevant) { $run = $false }
+            }
+          }
+          "run=$($run.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
       - uses: actions/setup-node@v4
+        if: steps.changes.outputs.run == 'true'
         with:
           node-version: 20
           cache: npm
 
       - uses: dtolnay/rust-toolchain@stable
+        if: steps.changes.outputs.run == 'true'
 
       - uses: Swatinem/rust-cache@v2
+        if: steps.changes.outputs.run == 'true'
         with:
           workspaces: src-tauri
 
       - name: Install frontend dependencies
+        if: steps.changes.outputs.run == 'true'
         run: npm ci
 
-      - name: Check version consistency
-        run: npm run version:check
-
-      - name: Verify tag matches app version
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: pwsh
-        env:
-          TAG: ${{ github.ref_name }}
-        run: |
-          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          if ("v$version" -ne $env:TAG) {
-            Write-Error "Tag $env:TAG 与 package.json 版本 v$version 不一致"
-            exit 1
-          }
-
       - name: Check updater signing key
-        id: signing
+        if: steps.changes.outputs.run == 'true'
         shell: pwsh
         env:
           SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: |
           if ([string]::IsNullOrWhiteSpace($env:SIGNING_KEY)) {
-            if ("${{ github.ref_type }}" -eq "tag") {
-              Write-Error "缺少仓库 Secret TAURI_SIGNING_PRIVATE_KEY，无法生成签名更新包"
-              exit 1
-            }
-            Write-Warning "未配置 TAURI_SIGNING_PRIVATE_KEY，跳过本次发布构建"
-            "present=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          } else {
-            "present=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+            Write-Error "缺少仓库 Secret TAURI_SIGNING_PRIVATE_KEY，无法生成签名更新包"
+            exit 1
           }
 
-      - name: Build and publish release (tag)
-        if: startsWith(github.ref, 'refs/tags/v') && steps.signing.outputs.present == 'true'
+      - name: Plan next version
+        if: steps.changes.outputs.run == 'true'
+        id: plan
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $lines = node scripts/plan-release-version.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $lines | ForEach-Object { $_ | Out-File -FilePath $env:GITHUB_OUTPUT -Append }
+          Write-Host ($lines -join "`n")
+
+      - name: Sync version
+        if: steps.changes.outputs.run == 'true'
+        shell: pwsh
+        run: |
+          node scripts/sync-version.mjs ${{ steps.plan.outputs.version }}
+          node scripts/sync-version.mjs --check
+
+      - name: Verify
+        if: steps.changes.outputs.run == 'true'
+        run: |
+          npm run build
+          cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Commit version bump and tag
+        if: steps.changes.outputs.run == 'true'
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add package.json package-lock.json src-tauri/Cargo.toml src-tauri/Cargo.lock src-tauri/tauri.conf.json
+          if (-not (git diff --cached --quiet)) {
+            git commit -m "chore(release): v$env:VERSION"
+            git push
+          }
+          if (-not (git rev-parse -q --verify "refs/tags/v$env:VERSION")) {
+            git tag "v$env:VERSION"
+            git push origin "v$env:VERSION"
+          }
+
+      - name: Build and publish release
+        if: steps.changes.outputs.run == 'true'
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -73,25 +120,9 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tauriScript: node scripts/run-tauri.mjs
-          tagName: ${{ github.ref_name }}
+          tagName: v${{ steps.plan.outputs.version }}
           releaseName: "Balsa v__VERSION__"
           releaseDraft: false
           prerelease: false
           generateReleaseNotes: true
           updaterJsonPreferNsis: true
-
-      - name: Build and publish rolling prerelease (main)
-        if: github.ref == 'refs/heads/main' && steps.signing.outputs.present == 'true'
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        with:
-          tauriScript: node scripts/run-tauri.mjs
-          tagName: main-latest
-          releaseName: "Balsa main（开发版）"
-          releaseBody: "main 分支自动构建的开发版本，用于内部验证，不作为正式更新推送。"
-          releaseDraft: false
-          prerelease: true
-          includeUpdaterJson: false

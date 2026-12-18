@@ -21,7 +21,7 @@ npm run version:check        # 校验版本一致（CI 使用）
 
 - Rust 工具链为本机 `stable-x86_64-pc-windows-gnu` + `~/.local/mingw/mingw64/bin`，`scripts/run-tauri.mjs` 会自动补 `PATH`
 - updater 签名私钥保存在本机 `~/.tauri/balsa.key`（`npm run app:build` 自动读取）；GitHub Actions 需配置仓库 Secrets：`TAURI_SIGNING_PRIVATE_KEY`（私钥文件全文）与可选 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`
-- 发布流程：`npm run version:sync <version>` → 提交并打 tag `v<version>` → 推送后 `.github/workflows/release.yml` 自动构建并发布 Release + `latest.json`；推送到 `main` 则构建滚动开发版 `main-latest`（不上传更新清单）
+- 发布流程：推送到 `main` 后 `.github/workflows/release.yml` 自动递增补丁版本（`scripts/plan-release-version.mjs`）→ `version:sync` → 构建/测试 → 发布 GitHub Release + `latest.json` → 回推版本提交与 `v<version>` tag；应用内「检查更新」即可下载安装
 - `src-tauri/Cargo.toml` 的 `crate-type` 必须是 `["staticlib", "rlib"]`，加回 `cdylib` 会在 GNU ld 下报 `export ordinal too large`
 - 绿色版 `balsa.exe` 需要与 `WebView2Loader.dll` 同目录（安装包会自动带上）
 - 调试窗口与安装版各自独立存储（localStorage 按 origin 隔离）
@@ -114,7 +114,7 @@ npm run version:check        # 校验版本一致（CI 使用）
 
 ## Phase 2：分发与发布维护（不新增产品模块）
 
-- [x] GitHub Actions：push tag / main 时自动 `tauri build`，把安装包附到 GitHub Release
+- [x] GitHub Actions：push main 自动递增补丁版本并 `tauri build`，把安装包与 `latest.json` 附到 GitHub Release（文档改动跳过）
 - [x] Tauri 官方 `updater` 插件：签名密钥、`latest.json` 指向 Release，应用内「检查更新 → 下载 → 重启」
 - [x] 版本号单一来源：`package.json`、`Cargo.toml`、`tauri.conf.json` 同步脚本
 - [x] CI 里跑 `npm run typecheck`、`cargo test`、`cargo clippy`
