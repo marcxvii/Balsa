@@ -582,18 +582,22 @@ textarea.field {
 }
 .diff-host .cm-mergeView {
   height: 100%;
+  overflow-x: hidden;
+  overflow-y: auto;
 }
 .diff-host .cm-mergeViewEditors {
   display: flex;
-  height: 100%;
+  align-items: stretch;
 }
-.diff-host .cm-mergeViewEditors > .cm-editor {
+.diff-host .cm-mergeViewEditor {
   flex: 1 1 0;
   min-width: 0;
-  height: 100%;
 }
 .diff-host .cm-editor {
   height: 100%;
+}
+.diff-host .cm-mergeViewEditor > .cm-editor {
+  height: auto;
 }
 .diff-host .cm-scroller {
   overflow: auto;

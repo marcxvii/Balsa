@@ -616,6 +616,16 @@ export function createDiffController(
     };
   }
   const merge = createMergeView(parent, diff);
+  const scrollerA = merge.a.scrollDOM;
+  const scrollerB = merge.b.scrollDOM;
+  const onScrollA = () => {
+    if (scrollerB.scrollLeft !== scrollerA.scrollLeft) scrollerB.scrollLeft = scrollerA.scrollLeft;
+  };
+  const onScrollB = () => {
+    if (scrollerA.scrollLeft !== scrollerB.scrollLeft) scrollerA.scrollLeft = scrollerB.scrollLeft;
+  };
+  scrollerA.addEventListener("scroll", onScrollA);
+  scrollerB.addEventListener("scroll", onScrollB);
   return {
     mode,
     chunkCount: () => merge.chunks.length,
@@ -624,12 +634,17 @@ export function createDiffController(
       if (cs.length === 0) return;
       const c = cs[((index % cs.length) + cs.length) % cs.length];
       const pos = Math.min(c.fromB, merge.b.state.doc.length);
-      merge.b.dispatch({
-        selection: { anchor: pos },
-        effects: EditorView.scrollIntoView(pos, { y: "center" }),
-      });
+      merge.b.dispatch({ selection: { anchor: pos } });
+      const coords = merge.b.coordsAtPos(pos);
+      if (!coords) return;
+      const rect = merge.dom.getBoundingClientRect();
+      merge.dom.scrollTop += coords.top - (rect.top + rect.height / 2);
     },
-    destroy: () => merge.destroy(),
+    destroy: () => {
+      scrollerA.removeEventListener("scroll", onScrollA);
+      scrollerB.removeEventListener("scroll", onScrollB);
+      merge.destroy();
+    },
   };
 }
 
