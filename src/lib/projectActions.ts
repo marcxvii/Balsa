@@ -24,8 +24,15 @@ function toRel(root: string, abs: string): string | null {
   return null;
 }
 
+function normalizeRoot(rawRoot: string): string {
+  const trimmed = rawRoot.replace(/\\/g, "/").replace(/\/+$/, "");
+  if (!trimmed) return rawRoot;
+  // "D:" is drive-relative on Windows; keep the slash for drive roots.
+  return /^[A-Za-z]:$/.test(trimmed) ? `${trimmed}/` : trimmed;
+}
+
 export async function openProject(rawRoot: string): Promise<void> {
-  const root = rawRoot.replace(/\\/g, "/").replace(/\/+$/, "") || rawRoot;
+  const root = normalizeRoot(rawRoot);
   if (!root) return;
   try {
     await api.listDir(root, "");
