@@ -696,12 +696,17 @@ export async function doCommit(andPush: boolean): Promise<void> {
     getState().toast("没有可提交的变更", "info");
     return;
   }
-  const selected = files.filter((f) => !s.gitUnselected[f.path]).map((f) => f.path);
-  if (files.length > 0 && selected.length === 0) {
+  const selectedFiles = files.filter((f) => !s.gitUnselected[f.path]);
+  if (files.length > 0 && selectedFiles.length === 0) {
     getState().toast("请先勾选要提交的文件", "info");
     return;
   }
-  const stageAll = selected.length === files.length;
+  const stageAll = selectedFiles.length === files.length;
+  // Include the old side of staged renames so partial commits keep the rename instead of
+  // committing only the new file and leaving the deletion behind.
+  const selected = selectedFiles.flatMap((f) =>
+    f.orig_path && f.orig_path !== f.path ? [f.path, f.orig_path] : [f.path],
+  );
   getState().patch({ gitBusy: andPush ? "commit-push" : "commit" });
   try {
     const res = andPush

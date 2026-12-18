@@ -1,5 +1,7 @@
 mod fs_ops;
 mod git;
+#[cfg(test)]
+mod git_tests;
 mod pty;
 mod scripts;
 mod search;

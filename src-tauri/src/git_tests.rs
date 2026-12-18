@@ -1,0 +1,823 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::git::*;
+
+static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+struct Sandbox {
+    dir: PathBuf,
+}
+
+impl Sandbox {
+    fn new(name: &str) -> Self {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "balsa-it-{}-{}-{}-{}",
+            name,
+            std::process::id(),
+            nanos,
+            COUNTER.fetch_add(1, Ordering::SeqCst)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        Self { dir }
+    }
+
+    fn path(&self, rel: &str) -> PathBuf {
+        self.dir.join(rel)
+    }
+}
+
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+struct Fixture {
+    sb: Sandbox,
+    remote: PathBuf,
+    local: PathBuf,
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("LC_ALL", "C")
+        .output()
+        .unwrap_or_else(|e| panic!("spawn git {:?} failed: {}", args, e));
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(
+        out.status.success(),
+        "git {:?} failed\nstdout:\n{}\nstderr:\n{}",
+        args,
+        stdout,
+        stderr
+    );
+    stdout
+}
+
+fn configure(dir: &Path, name: &str, email: &str) {
+    git(dir, &["config", "user.name", name]);
+    git(dir, &["config", "user.email", email]);
+    git(dir, &["config", "commit.gpgsign", "false"]);
+    git(dir, &["config", "core.autocrlf", "false"]);
+}
+
+fn fixture(name: &str) -> Fixture {
+    let sb = Sandbox::new(name);
+    let remote = sb.path("remote.git");
+    git(
+        &sb.dir,
+        &["init", "--bare", "-b", "main", &remote.to_string_lossy()],
+    );
+    let local = sb.path("work");
+    git(&sb.dir, &["init", "-b", "main", &local.to_string_lossy()]);
+    configure(&local, "Local Dev", "local@example.com");
+    let url = remote.to_string_lossy().replace('\\', "/");
+    git(&local, &["remote", "add", "origin", &url]);
+    Fixture { sb, remote, local }
+}
+
+impl Fixture {
+    fn clone_remote(&self, name: &str) -> PathBuf {
+        let dir = self.sb.path(name);
+        let url = self.remote.to_string_lossy().replace('\\', "/");
+        git(
+            &self.sb.dir,
+            &["clone", "--quiet", &url, &dir.to_string_lossy()],
+        );
+        configure(&dir, "Other Dev", "other@example.com");
+        dir
+    }
+}
+
+fn root_str(p: &Path) -> String {
+    p.to_string_lossy().to_string()
+}
+
+fn write(dir: &Path, rel: &str, content: &str) {
+    let p = dir.join(rel);
+    if let Some(parent) = p.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(p, content).unwrap();
+}
+
+fn read(dir: &Path, rel: &str) -> String {
+    fs::read_to_string(dir.join(rel))
+        .unwrap()
+        .replace("\r\n", "\n")
+}
+
+fn commit_all(dir: &Path, msg: &str) {
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-m", msg]);
+}
+
+#[tokio::test]
+async fn status_commit_push_and_partial_commit() {
+    let fx = fixture("status");
+    let local = root_str(&fx.local);
+    write(&fx.local, "a.txt", "a1\n");
+    write(&fx.local, "b.txt", "b1\n");
+
+    let st = git_status(local.clone()).await.unwrap();
+    assert!(st.is_repo);
+    assert_eq!(st.branch.as_deref(), Some("main"));
+    assert_eq!(st.files.len(), 2);
+    assert!(st.files.iter().all(|f| f.untracked));
+    assert!(st.has_remote);
+    assert_eq!(st.remote_name.as_deref(), Some("origin"));
+
+    let res = git_commit(local.clone(), "init".into(), None, true, None)
+        .await
+        .unwrap();
+    assert!(res.ok, "{}", res.output);
+    assert_eq!(res.commit_hash.as_ref().unwrap().len(), 7);
+    let st = git_status(local.clone()).await.unwrap();
+    assert!(st.files.is_empty());
+    assert_eq!((st.ahead, st.behind), (0, 0));
+
+    let push = git_push(local.clone()).await.unwrap();
+    assert!(push.ok, "{}", push.output);
+    let st = git_status(local.clone()).await.unwrap();
+    assert_eq!(st.upstream.as_deref(), Some("origin/main"));
+
+    write(&fx.local, "a.txt", "a2\n");
+    write(&fx.local, "b.txt", "b2\n");
+    let res = git_commit(
+        local.clone(),
+        "only a".into(),
+        Some(vec!["a.txt".into()]),
+        false,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(res.ok, "{}", res.output);
+    let st = git_status(local.clone()).await.unwrap();
+    assert_eq!(st.files.len(), 1);
+    assert_eq!(st.files[0].path, "b.txt");
+    assert!(st.files[0].unstaged);
+    assert_eq!(git(&fx.local, &["show", "HEAD:a.txt"]), "a2\n");
+
+    let empty = git_commit(local.clone(), "   ".into(), None, true, None)
+        .await
+        .unwrap();
+    assert!(!empty.ok);
+
+    // commit and push together
+    write(&fx.local, "c.txt", "c\n");
+    let cp = git_commit_and_push(local.clone(), "with push".into(), None, true, None)
+        .await
+        .unwrap();
+    assert!(cp.ok, "{}", cp.output);
+    assert_eq!(
+        git(&fx.local, &["rev-parse", "HEAD"]).trim(),
+        git(&fx.remote, &["rev-parse", "refs/heads/main"]).trim()
+    );
+
+    // partial commit of an already staged deletion
+    write(&fx.local, "d.txt", "d\n");
+    assert!(
+        git_commit(local.clone(), "add d".into(), None, true, None)
+            .await
+            .unwrap()
+            .ok
+    );
+    git(&fx.local, &["rm", "-q", "d.txt"]);
+    let res = git_commit(
+        local.clone(),
+        "delete d".into(),
+        Some(vec!["d.txt".into()]),
+        false,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(res.ok, "{}", res.output);
+    assert!(git_status(local.clone()).await.unwrap().files.is_empty());
+    assert!(!git(&fx.local, &["ls-tree", "-r", "--name-only", "HEAD"]).contains("d.txt"));
+}
+
+#[tokio::test]
+async fn amend_and_discard_restore_worktree() {
+    let fx = fixture("discard");
+    let local = root_str(&fx.local);
+    write(&fx.local, "tracked.txt", "base\n");
+    write(&fx.local, "remove-me.txt", "bye\n");
+    assert!(
+        git_commit(local.clone(), "base".into(), None, true, None)
+            .await
+            .unwrap()
+            .ok
+    );
+    assert!(git_push(local.clone()).await.unwrap().ok);
+
+    write(&fx.local, "tracked.txt", "changed\n");
+    write(&fx.local, "untracked.txt", "u\n");
+    write(&fx.local, "newdir/nested.txt", "n\n");
+    let st = git_status(local.clone()).await.unwrap();
+    let untracked: Vec<&str> = st
+        .files
+        .iter()
+        .filter(|f| f.untracked)
+        .map(|f| f.path.as_str())
+        .collect();
+    assert!(untracked.iter().any(|p| *p == "untracked.txt"));
+    assert!(untracked.iter().any(|p| p.starts_with("newdir")));
+
+    let res = git_discard(
+        local.clone(),
+        vec![
+            DiscardItem {
+                path: "tracked.txt".into(),
+                orig_path: None,
+                untracked: false,
+            },
+            DiscardItem {
+                path: "untracked.txt".into(),
+                orig_path: None,
+                untracked: true,
+            },
+            DiscardItem {
+                path: "newdir".into(),
+                orig_path: None,
+                untracked: true,
+            },
+        ],
+    )
+    .await
+    .unwrap();
+    assert!(res.ok, "{}", res.output);
+    assert_eq!(read(&fx.local, "tracked.txt"), "base\n");
+    assert!(!fx.local.join("untracked.txt").exists());
+    assert!(!fx.local.join("newdir").exists());
+    assert!(git_status(local.clone()).await.unwrap().files.is_empty());
+
+    // staged new file discard deletes it, staged deletion discard restores it
+    write(&fx.local, "staged-new.txt", "new\n");
+    git(&fx.local, &["add", "staged-new.txt"]);
+    git(&fx.local, &["rm", "-q", "remove-me.txt"]);
+    let res = git_discard(
+        local.clone(),
+        vec![
+            DiscardItem {
+                path: "staged-new.txt".into(),
+                orig_path: None,
+                untracked: false,
+            },
+            DiscardItem {
+                path: "remove-me.txt".into(),
+                orig_path: None,
+                untracked: false,
+            },
+        ],
+    )
+    .await
+    .unwrap();
+    assert!(res.ok, "{}", res.output);
+    assert!(!fx.local.join("staged-new.txt").exists());
+    assert_eq!(read(&fx.local, "remove-me.txt"), "bye\n");
+    assert!(git_status(local.clone()).await.unwrap().files.is_empty());
+
+    write(&fx.local, "tracked.txt", "amended\n");
+    let res = git_commit(local.clone(), "base amended".into(), None, true, Some(true))
+        .await
+        .unwrap();
+    assert!(res.ok, "{}", res.output);
+    let log = git_log(local.clone(), None, None, None, None, None)
+        .await
+        .unwrap();
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0].subject, "base amended");
+    assert_eq!(read(&fx.local, "tracked.txt"), "amended\n");
+
+    // discard a staged rename restores the old name and removes the new one
+    git(&fx.local, &["mv", "tracked.txt", "tracked-renamed.txt"]);
+    let st = git_status(local.clone()).await.unwrap();
+    let renamed = st
+        .files
+        .iter()
+        .find(|f| f.path == "tracked-renamed.txt")
+        .expect("rename listed in status");
+    assert_eq!(renamed.status, "R");
+    assert_eq!(renamed.orig_path.as_deref(), Some("tracked.txt"));
+    let res = git_discard(
+        local.clone(),
+        vec![DiscardItem {
+            path: renamed.path.clone(),
+            orig_path: renamed.orig_path.clone(),
+            untracked: false,
+        }],
+    )
+    .await
+    .unwrap();
+    assert!(res.ok, "{}", res.output);
+    assert!(git_status(local.clone()).await.unwrap().files.is_empty());
+    assert!(!fx.local.join("tracked-renamed.txt").exists());
+    assert_eq!(read(&fx.local, "tracked.txt"), "amended\n");
+}
+
+#[tokio::test]
+async fn branch_create_checkout_delete_and_remote_tracking() {
+    let fx = fixture("branches");
+    let local = root_str(&fx.local);
+    write(&fx.local, "a.txt", "a\n");
+    assert!(
+        git_commit(local.clone(), "init".into(), None, true, None)
+            .await
+            .unwrap()
+            .ok
+    );
+    assert!(git_push(local.clone()).await.unwrap().ok);
+
+    let res = git_create_branch(local.clone(), "feature/login".into(), Some(true))
+        .await
+        .unwrap();
+    assert!(res.ok, "{}", res.output);
+    write(&fx.local, "login.txt", "1\n");
+    assert!(
+        git_commit(local.clone(), "login".into(), None, true, None)
+            .await
+            .unwrap()
+            .ok
+    );
+    assert!(git_push(local.clone()).await.unwrap().ok);
+
+    let bad = git_create_branch(local.clone(), "bad name".into(), Some(true))
+        .await
+        .unwrap();
+    assert!(!bad.ok);
+
+    // local-only unmerged branch requires force to delete
+    let res = git_create_branch(local.clone(), "topic/wip".into(), Some(true))
+        .await
+        .unwrap();
+    assert!(res.ok, "{}", res.output);
+    write(&fx.local, "wip.txt", "wip\n");
+    assert!(
+        git_commit(local.clone(), "wip".into(), None, true, None)
+            .await
+            .unwrap()
+            .ok
+    );
+    let del_cur = git_delete_branch(local.clone(), "topic/wip".into(), None)
+        .await
+        .unwrap();
+    assert!(!del_cur.ok);
+    assert!(git_checkout(local.clone(), "main".into(), None)
+        .await
+        .unwrap()
+        .ok);
+    let del = git_delete_branch(local.clone(), "topic/wip".into(), None)
+        .await
+        .unwrap();
+    assert!(!del.ok);
+    let del = git_delete_branch(local.clone(), "topic/wip".into(), Some(true))
+        .await
+        .unwrap();
+    assert!(del.ok, "{}", del.output);
+
+    assert!(git_checkout(local.clone(), "feature/login".into(), None)
+        .await
+        .unwrap()
+        .ok);
+    let del_cur = git_delete_branch(local.clone(), "feature/login".into(), None)
+        .await
+        .unwrap();
+    assert!(!del_cur.ok);
+    assert!(git_checkout(local.clone(), "main".into(), None)
+        .await
+        .unwrap()
+        .ok);
+    let del = git_delete_branch(local.clone(), "feature/login".into(), Some(true))
+        .await
+        .unwrap();
+    assert!(del.ok, "{}", del.output);
+
+    let branches = git_branches(local.clone()).await.unwrap();
+    assert_eq!(branches.current.as_deref(), Some("main"));
+    assert!(branches
+        .branches
+        .iter()
+        .any(|b| b.name == "origin/main" && b.remote));
+    assert!(branches
+        .branches
+        .iter()
+        .any(|b| b.name == "origin/feature/login" && b.remote));
+    assert!(!branches
+        .branches
+        .iter()
+        .any(|b| b.name == "feature/login" && !b.remote));
+
+    let co = git_checkout(local.clone(), "origin/feature/login".into(), Some(true))
+        .await
+        .unwrap();
+    assert!(co.ok, "{}", co.output);
+    let st = git_status(local.clone()).await.unwrap();
+    assert_eq!(st.branch.as_deref(), Some("feature/login"));
+    assert_eq!(st.upstream.as_deref(), Some("origin/feature/login"));
+
+    let head = git(&fx.local, &["rev-parse", "HEAD~1"]).trim().to_string();
+    let co = git_checkout(local.clone(), head, None).await.unwrap();
+    assert!(co.ok, "{}", co.output);
+    let st = git_status(local.clone()).await.unwrap();
+    assert!(st.detached);
+}
+
+#[tokio::test]
+async fn merge_conflict_detected_and_take_remote_resets() {
+    let fx = fixture("merge-remote");
+    let local = root_str(&fx.local);
+    write(&fx.local, "conflict.txt", "base\n");
+    write(&fx.local, "keep.txt", "keep\n");
+    assert!(
+        git_commit(local.clone(), "base".into(), None, true, None)
+            .await
+            .unwrap()
+            .ok
+    );
+    assert!(git_push(local.clone()).await.unwrap().ok);
+
+    let other = fx.clone_remote("other");
+    write(&other, "conflict.txt", "remote\n");
+    commit_all(&other, "remote change");
+    git(&other, &["push"]);
+
+    write(&fx.local, "conflict.txt", "local\n");
+    assert!(
+        git_commit(local.clone(), "local change".into(), None, true, None)
+            .await
+            .unwrap()
+            .ok
+    );
+
+    let pull = git_pull(local.clone(), "merge".into()).await.unwrap();
+    assert!(!pull.ok);
+    assert!(pull.conflict, "{}", pull.output);
+    assert_eq!(pull.operation.as_deref(), Some("merge"));
+    assert_eq!(pull.conflict_files, vec!["conflict.txt".to_string()]);
+
+    let st = git_status(local.clone()).await.unwrap();
+    assert_eq!(st.operation.as_deref(), Some("merge"));
+    assert_eq!(st.conflicted, vec!["conflict.txt".to_string()]);
+    let cf = st
+        .files
+        .iter()
+        .find(|f| f.path == "conflict.txt")
+        .unwrap();
+    assert!(cf.conflicted);
+    write(&fx.local, "dirty-untracked.txt", "dirty\n");
+
+    let res = git_resolve_take_remote(local.clone()).await.unwrap();
+    assert!(res.ok, "{}", res.output);
+    assert_eq!(read(&fx.local, "conflict.txt"), "remote\n");
+    let st = git_status(local.clone()).await.unwrap();
+    assert_eq!(st.operation, None);
+    assert!(st.conflicted.is_empty());
+    assert_eq!(
+        git(&fx.local, &["rev-parse", "HEAD"]).trim(),
+        git(&other, &["rev-parse", "HEAD"]).trim()
+    );
+}
+
+#[tokio::test]
+async fn take_local_force_with_lease_and_stale_rejection() {
+    let fx = fixture("lease");
+    let local = root_str(&fx.local);
+    write(&fx.local, "f.txt", "base\n");
+    assert!(
+        git_commit(local.clone(), "base".into(), None, true, None)
+            .await
+            .unwrap()
+            .ok
+    );
+    assert!(git_push(local.clone()).await.unwrap().ok);
+    let other = fx.clone_remote("other");
+
+    // conflict -> take local succeeds while remote matches local's tracking ref
+    write(&other, "f.txt", "remote1\n");
+    commit_all(&other, "remote1");
+    git(&other, &["push"]);
+    assert!(git_fetch(local.clone()).await.unwrap().ok);
+    write(&fx.local, "f.txt", "local1\n");
+    assert!(
+        git_commit(local.clone(), "local1".into(), None, true, None)
+            .await
+            .unwrap()
+            .ok
+    );
+    let pull = git_pull(local.clone(), "merge".into()).await.unwrap();
+    assert!(pull.conflict, "{}", pull.output);
+    let res = git_resolve_take_local(local.clone()).await.unwrap();
+    assert!(res.ok, "{}", res.output);
+    assert!(!res.lease_rejected);
+    assert_eq!(
+        git(&fx.local, &["rev-parse", "HEAD"]).trim(),
+        git(&fx.remote, &["rev-parse", "refs/heads/main"]).trim()
+    );
+    assert_eq!(read(&fx.local, "f.txt"), "local1\n");
+
+    // remote advances without local fetch -> stale info rejection
+    git(&other, &["fetch", "origin"]);
+    git(&other, &["reset", "--hard", "origin/main"]);
+    write(&other, "f.txt", "remote2\n");
+    commit_all(&other, "remote2");
+    git(&other, &["push"]);
+    write(&fx.local, "f.txt", "local2\n");
+    assert!(
+        git_commit(local.clone(), "local2".into(), None, true, None)
+            .await
+            .unwrap()
+            .ok
+    );
+    let res = git_resolve_take_local(local.clone()).await.unwrap();
+    assert!(!res.ok);
+    assert!(res.lease_rejected, "output: {}", res.output);
+    assert_eq!(
+        git(&fx.remote, &["rev-parse", "refs/heads/main"]).trim(),
+        git(&other, &["rev-parse", "HEAD"]).trim()
+    );
+
+    // fetch and re-confirm -> overwrite remote with local
+    assert!(git_fetch(local.clone()).await.unwrap().ok);
+    let res = git_resolve_take_local(local.clone()).await.unwrap();
+    assert!(res.ok, "{}", res.output);
+    assert_eq!(
+        git(&fx.local, &["rev-parse", "HEAD"]).trim(),
+        git(&fx.remote, &["rev-parse", "refs/heads/main"]).trim()
+    );
+    assert_eq!(read(&fx.local, "f.txt"), "local2\n");
+}
+
+#[tokio::test]
+async fn rebase_conflict_detected_and_take_remote_aborts() {
+    let fx = fixture("rebase");
+    let local = root_str(&fx.local);
+    write(&fx.local, "f.txt", "base\n");
+    assert!(
+        git_commit(local.clone(), "base".into(), None, true, None)
+            .await
+            .unwrap()
+            .ok
+    );
+    assert!(git_push(local.clone()).await.unwrap().ok);
+    let other = fx.clone_remote("other");
+    write(&other, "f.txt", "remote\n");
+    commit_all(&other, "remote change");
+    git(&other, &["push"]);
+    write(&fx.local, "f.txt", "local\n");
+    assert!(
+        git_commit(local.clone(), "local change".into(), None, true, None)
+            .await
+            .unwrap()
+            .ok
+    );
+
+    let pull = git_pull(local.clone(), "rebase".into()).await.unwrap();
+    assert!(!pull.ok);
+    assert!(pull.conflict, "{}", pull.output);
+    assert_eq!(pull.operation.as_deref(), Some("rebase"));
+    assert!(pull.conflict_files.contains(&"f.txt".to_string()));
+    let st = git_status(local.clone()).await.unwrap();
+    assert_eq!(st.operation.as_deref(), Some("rebase"));
+
+    let res = git_resolve_take_remote(local.clone()).await.unwrap();
+    assert!(res.ok, "{}", res.output);
+    assert_eq!(read(&fx.local, "f.txt"), "remote\n");
+    assert_eq!(git_status(local.clone()).await.unwrap().operation, None);
+    assert_eq!(
+        git(&fx.local, &["rev-parse", "HEAD"]).trim(),
+        git(&other, &["rev-parse", "HEAD"]).trim()
+    );
+}
+
+#[tokio::test]
+async fn log_filters_diffs_and_clean_pull_modes() {
+    let fx = fixture("log");
+    let local = root_str(&fx.local);
+    write(&fx.local, "src/a.txt", "line1\nline2\n");
+    write(&fx.local, "rename-me.txt", "rename content\n");
+    write(&fx.local, "bin.dat", "abc\0def");
+    assert!(
+        git_commit(local.clone(), "initial commit".into(), None, true, None)
+            .await
+            .unwrap()
+            .ok
+    );
+    assert!(git_push(local.clone()).await.unwrap().ok);
+
+    let other = fx.clone_remote("other");
+    write(&other, "remote.txt", "from remote\n");
+    commit_all(&other, "remote feature");
+    git(&other, &["push"]);
+
+    configure(&fx.local, "Alice", "alice@example.com");
+    write(&fx.local, "src/a.txt", "line1\nlocal\n");
+    assert!(
+        git_commit(local.clone(), "local tweak".into(), None, true, None)
+            .await
+            .unwrap()
+            .ok
+    );
+    assert!(git_fetch(local.clone()).await.unwrap().ok);
+    let st = git_status(local.clone()).await.unwrap();
+    assert_eq!((st.ahead, st.behind), (1, 1));
+
+    let pull = git_pull(local.clone(), "merge".into()).await.unwrap();
+    assert!(pull.ok, "{}", pull.output);
+    let log = git_log(local.clone(), None, None, None, None, None)
+        .await
+        .unwrap();
+    let merge = log
+        .iter()
+        .find(|c| c.parents.len() == 2)
+        .expect("merge commit in log");
+    assert!(merge.subject.starts_with("Merge"));
+    let detail = git_show_commit(local.clone(), merge.hash.clone())
+        .await
+        .unwrap();
+    assert!(
+        detail.files.iter().any(|f| f.path == "remote.txt"),
+        "merge commit files: {:?}",
+        detail.files
+    );
+    let merge_diff = git_commit_diff(local.clone(), merge.hash.clone(), "remote.txt".into(), None)
+        .await
+        .unwrap();
+    assert_eq!(merge_diff.original, "");
+    assert_eq!(merge_diff.modified, "from remote\n");
+
+    let by_search = git_log(
+        local.clone(),
+        None,
+        Some("remote feature".into()),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(by_search.len(), 1);
+    assert_eq!(by_search[0].subject, "remote feature");
+    let by_author = git_log(
+        local.clone(),
+        None,
+        None,
+        Some("Alice".into()),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(!by_author.is_empty());
+    assert!(by_author.iter().all(|c| c.author == "Alice"));
+    let page1 = git_log(local.clone(), None, None, None, Some(0), Some(1))
+        .await
+        .unwrap();
+    let page2 = git_log(local.clone(), None, None, None, Some(1), Some(1))
+        .await
+        .unwrap();
+    assert_eq!(page1.len(), 1);
+    assert_eq!(page2.len(), 1);
+    assert_ne!(page1[0].hash, page2[0].hash);
+    let remote_log = git_log(
+        local.clone(),
+        Some("origin/main".into()),
+        None,
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(remote_log.len(), 2);
+    assert_eq!(remote_log[0].subject, "remote feature");
+
+    let first = log.iter().find(|c| c.parents.is_empty()).unwrap();
+    let diff = git_commit_diff(local.clone(), first.hash.clone(), "src/a.txt".into(), None)
+        .await
+        .unwrap();
+    assert!(!diff.binary);
+    assert_eq!(diff.original, "");
+    assert_eq!(diff.modified, "line1\nline2\n");
+    assert!(diff.old_label.contains("src/a.txt"));
+    let bin_diff = git_commit_diff(local.clone(), first.hash.clone(), "bin.dat".into(), None)
+        .await
+        .unwrap();
+    assert!(bin_diff.binary);
+
+    write(&fx.local, "src/a.txt", "line1\nworktree\n");
+    write(&fx.local, "brand-new.txt", "hello\n");
+    let wdiff = git_working_diff(local.clone(), "src/a.txt".into(), None)
+        .await
+        .unwrap();
+    assert_eq!(wdiff.modified, "line1\nworktree\n");
+    assert_ne!(wdiff.original, "line1\nworktree\n");
+    let new_diff = git_working_diff(local.clone(), "brand-new.txt".into(), None)
+        .await
+        .unwrap();
+    assert_eq!(new_diff.original, "");
+    assert_eq!(new_diff.modified, "hello\n");
+    assert!(
+        git_discard(
+            local.clone(),
+            vec![DiscardItem {
+                path: "brand-new.txt".into(),
+                orig_path: None,
+                untracked: true,
+            }],
+        )
+        .await
+        .unwrap()
+        .ok
+    );
+
+    git(&fx.local, &["mv", "rename-me.txt", "renamed.txt"]);
+    let rename_commit = git_commit(
+        local.clone(),
+        "rename file".into(),
+        Some(vec!["renamed.txt".into(), "rename-me.txt".into()]),
+        false,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(rename_commit.ok, "{}", rename_commit.output);
+    let log2 = git_log(
+        local.clone(),
+        None,
+        Some("rename file".into()),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(log2.len(), 1);
+    let rd = git_show_commit(local.clone(), log2[0].hash.clone())
+        .await
+        .unwrap();
+    let moved = rd
+        .files
+        .iter()
+        .find(|f| f.path == "renamed.txt")
+        .expect("renamed file listed");
+    assert_eq!(moved.status, "R");
+    assert_eq!(moved.old_path.as_deref(), Some("rename-me.txt"));
+    let rdiff = git_commit_diff(
+        local.clone(),
+        log2[0].hash.clone(),
+        "renamed.txt".into(),
+        Some("rename-me.txt".into()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(rdiff.original, "rename content\n");
+    assert_eq!(rdiff.modified, "rename content\n");
+
+    // clean pull with rebase
+    assert!(git_push(local.clone()).await.unwrap().ok);
+    git(&other, &["fetch", "origin"]);
+    git(&other, &["reset", "--hard", "origin/main"]);
+    write(&other, "remote2.txt", "r2\n");
+    commit_all(&other, "remote second");
+    git(&other, &["push"]);
+    write(&fx.local, "src/a.txt", "line1\nlocal rebased\n");
+    assert!(
+        git_commit(local.clone(), "local rebased commit".into(), None, true, None)
+            .await
+            .unwrap()
+            .ok
+    );
+    assert!(git_fetch(local.clone()).await.unwrap().ok);
+    let pull = git_pull(local.clone(), "rebase".into()).await.unwrap();
+    assert!(pull.ok, "{}", pull.output);
+    let log3 = git_log(
+        local.clone(),
+        None,
+        Some("local rebased commit".into()),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(log3.len(), 1);
+    assert_eq!(log3[0].parents.len(), 1);
+    assert_eq!(
+        log3[0].parents[0],
+        git(&fx.local, &["rev-parse", "origin/main"]).trim()
+    );
+}

@@ -512,23 +512,52 @@ pub async fn git_commit(
     let amend = amend.unwrap_or(false);
 
     let mut log = String::new();
-    let add_args: Vec<String> = if all {
-        sv(&["add", "-A"])
+    if all {
+        let add_args = sv(&["add", "-A"]);
+        let add_out = run_git(path, &add_args).await?;
+        log.push_str(&format!("$ git {}\n{}\n", add_args.join(" "), combined(&add_out)));
+        if !add_out.success {
+            return Ok(GitOpResult {
+                ok: false,
+                output: log,
+                message: Some("暂存文件失败，请查看原始输出".to_string()),
+                stage: Some("add".to_string()),
+                ..Default::default()
+            });
+        }
     } else {
-        let mut a = sv(&["add", "-A", "--"]);
-        a.extend(selected.iter().map(|p| literal_pathspec(p)));
-        a
-    };
-    let add_out = run_git(path, &add_args).await?;
-    log.push_str(&format!("$ git {}\n{}\n", add_args.join(" "), combined(&add_out)));
-    if !add_out.success {
-        return Ok(GitOpResult {
-            ok: false,
-            output: log,
-            message: Some("暂存文件失败，请查看原始输出".to_string()),
-            stage: Some("add".to_string()),
-            ..Default::default()
-        });
+        // Paths already removed from both worktree and index (staged deletions, the old side of
+        // a staged rename) have nothing left for `git add` to match and would abort the whole call.
+        let mut add_args = sv(&["add", "-A", "--"]);
+        for rel in &selected {
+            let in_worktree = rel_to_abs(&path.to_string_lossy(), rel).exists();
+            let needs_add = if in_worktree {
+                true
+            } else {
+                let listed = run_git(
+                    path,
+                    &sv(&["ls-files", "--", &literal_pathspec(rel)]),
+                )
+                .await?;
+                listed.success && !listed.stdout.trim().is_empty()
+            };
+            if needs_add {
+                add_args.push(literal_pathspec(rel));
+            }
+        }
+        if add_args.len() > 3 {
+            let add_out = run_git(path, &add_args).await?;
+            log.push_str(&format!("$ git {}\n{}\n", add_args.join(" "), combined(&add_out)));
+            if !add_out.success {
+                return Ok(GitOpResult {
+                    ok: false,
+                    output: log,
+                    message: Some("暂存文件失败，请查看原始输出".to_string()),
+                    stage: Some("add".to_string()),
+                    ..Default::default()
+                });
+            }
+        }
     }
 
     let args = commit_args(amend, all, &message, &selected);
@@ -771,7 +800,7 @@ pub async fn git_checkout(root: String, target: String, remote: Option<bool>) ->
             .split_once('/')
             .map(|(_, b)| b.to_string())
             .unwrap_or_else(|| target.clone());
-        if !is_safe_ref_input(&local) || local.contains('/') {
+        if !is_safe_ref_input(&local) {
             return Err(format!("无效的远程分支名称: {}", target));
         }
         let exists = run_git(
@@ -1274,10 +1303,11 @@ pub async fn git_show_commit(root: String, hash: String) -> Result<CommitDetail,
     }
     let body = parts[9].trim_end().to_string();
     let subject = body.lines().next().unwrap_or("").trim().to_string();
+    let parents: Vec<String> = parts[7].split_whitespace().map(|s| s.to_string()).collect();
     let info = CommitInfo {
         hash: parts[0].trim().to_string(),
         short_hash: short_hash(parts[0].trim()),
-        parents: parts[7].split_whitespace().map(|s| s.to_string()).collect(),
+        parents: parents.clone(),
         author: parts[1].to_string(),
         email: parts[2].to_string(),
         date: parts[3].trim().to_string(),
@@ -1285,20 +1315,38 @@ pub async fn git_show_commit(root: String, hash: String) -> Result<CommitDetail,
         refs: parse_refs(parts[8]),
     };
 
-    let diff_out = run_git(
-        path,
-        &sv(&[
-            "diff-tree",
-            "--root",
-            "--no-commit-id",
-            "--name-status",
-            "-r",
-            "-M",
-            "-z",
-            &hash,
-        ]),
-    )
-    .await?;
+    // diff-tree prints nothing for merge commits unless diffed against a parent explicitly.
+    let diff_out = if let Some(parent) = parents.first() {
+        run_git(
+            path,
+            &sv(&[
+                "diff-tree",
+                "--no-commit-id",
+                "--name-status",
+                "-r",
+                "-M",
+                "-z",
+                parent,
+                &hash,
+            ]),
+        )
+        .await?
+    } else {
+        run_git(
+            path,
+            &sv(&[
+                "diff-tree",
+                "--root",
+                "--no-commit-id",
+                "--name-status",
+                "-r",
+                "-M",
+                "-z",
+                &hash,
+            ]),
+        )
+        .await?
+    };
     if !diff_out.success {
         return Err(format!("读取提交改动文件失败: {}", diff_out.stderr.trim()));
     }
