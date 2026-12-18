@@ -24,14 +24,16 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 ### 必须守住的约束（与 `VISION.md` 同步）
 
-- 技术栈锁死：Tauri v2 稳定版 + Rust + React/TS/Tailwind + CodeMirror 6 + `@xterm/xterm`
-- Git 一律走系统 `git` CLI 异步执行，**不引入 libgit2 / git2**
-- 不常驻语言服务，`tsc --noEmit --pretty false` 按需运行后退出
-- 终端输出走 `tauri::ipc::Channel` 原始字节 + 短间隔合帧，不用 `emit`；默认 DOM 渲染器，限制 `scrollback`；关闭/退出清理整棵 PTY 进程树
-- Windows 后台子进程 `CREATE_NO_WINDOW = 0x08000000`
-- 破坏性 Git 操作必须二次确认；错误不吞，展示完整原始输出
-- 不加持续的无意义 CSS/SVG 动画
+- 技术栈锁死：Tauri v2 稳定版 + Rust + React/TS/Tailwind + Zustand + CodeMirror 6 + `@xterm/xterm`
+- Rust 耗时文件操作、扫描、搜索与子进程调用必须走 `async` + `spawn_blocking` / 专用线程，不阻塞主线程；长任务支持取消与版本号防覆盖
+- 前端复用 `EditorView`、`EditorState` 缓存设 LRU 上限与撤销历史限制，高频数据（终端输出、编辑全文）不持续写入全局状态；重型模块运行期按需初始化
+- 终端输出走 `tauri::ipc::Channel` 原始字节 + 短间隔合帧 + 有界队列/背压，不用 `emit`；默认 DOM 渲染器，默认 `scrollback` 4000 行；Windows 优先 Job Object 绑定进程树（`taskkill /T /F` 兜底）
+- 不常驻语言服务，`tsc --noEmit --pretty false` 按需运行后退出，防抖 2–5 秒，单项目并发上限为 1
+- Git 一律走系统 `git` CLI 异步执行，**不引入 libgit2 / git2**；同仓库写操作后端串行化；`--porcelain=v2`/`-z` 结构化解析、`--git-path` 兼容 Worktree；强推显式绑定 `--force-with-lease=<ref>:<expected-sha>`；破坏性操作前重检状态并二次确认；错误不吞，展示完整原始输出
+- 外部 AI Agent 协作安全：保存前校验磁盘版本防覆盖外部写入，保留原编码/BOM/EOL/光标与滚动位置
+- Windows 后台子进程 `CREATE_NO_WINDOW = 0x08000000`；不加持续的无意义 CSS/SVG 动画
 - `src-tauri/Cargo.toml` 的 `crate-type` 必须是 `["staticlib", "rlib"]`（见开发速查）
+- 每个 Milestone 除 `npm run typecheck`、`npm run build`、`cargo test` 外，核查内存泄漏、CPU 异常占用与子进程残留
 
 ### 非目标（硬性红线，除非用户明确重新立项，否则严禁自行实现）
 
@@ -58,6 +60,28 @@ cargo test --manifest-path src-tauri/Cargo.toml
 - [x] **文件树文件操作**：新建文件 / 目录、重命名、删除（破坏性操作二次确认，完成后刷新文件树与 Git 状态，已打开标签同步路径或给出提示）
 - [x] **非 UTF-8 保护**：读取文件严格校验 UTF-8，不再用 `from_utf8_lossy` 静默替换；检测到 GBK / UTF-16 等非 UTF-8 内容时明确提示并禁止编辑保存，避免把原文件写坏
 - [x] **编辑器真机验证**：自动换行 / EOL / 缩进状态栏、tsc 波浪线悬停与跳转、外部修改提示与热刷新
+
+### T0.5：性能与安全专项治理（当前最高优先级，按 M1 → M2 → M3 分阶段实施）
+
+目标：对照 `VISION.md` 第 3 节消除现存主线程阻塞、外部变更失效 bug、内存无上限、终端无背压与 Git 并发/强推隐患。每阶段完成后必须通过 `npm run typecheck`、`npm run build`、`cargo test --manifest-path src-tauri/Cargo.toml` 并停下等待验收。
+
+- [ ] **M1 · 外部协作修复 + Rust 异步防阻塞**：
+  - 修复 `src-tauri/src/watcher.rs` 发送相对路径而 `src/lib/projectActions.ts` 用 `toRel(root, abs)` 按绝对路径过滤导致外部文件热刷新/文件树/tsc 触发失效的 bug
+  - `watcher.rs` 的 `is_noise` 复用 `util::IGNORED_DIRS`，过滤 `dist`/`build`/`.next`/`.umi`/`target`/`coverage`/`.turbo`/`.cache` 等构建产物目录
+  - 将同步阻塞的 Tauri 命令改为 `async` + `tokio::task::spawn_blocking`：`fs_ops.rs`（`list_dir`、`read_file`、`write_file`、`create_file`、`create_dir`、`rename_path`、`delete_path`、`list_files`）、`search.rs`（`search_text`、`replace_in_text`）、`scripts.rs`（`scan_packages`）、`pty.rs`（`pty_list_shells`、`pty_create`、`pty_kill`），以及 `tsc.rs` 内 `detect_umi`/`find_tsc`/`kill_pid_tree` 的同步阻塞调用
+  - `search_text` 支持取消与任务版本号（新搜索取消旧搜索 `rg` 进程，防止过期结果覆盖）
+  - 保存前磁盘版本校验与 BOM 保留：`write_file` 支持传入 `expected_mtime`（或校验磁盘变更），若磁盘文件已被外部 AI Agent 修改则拒绝静默覆盖并提示冲突；`read_file`/`write_file` 保留 UTF-8 BOM
+- [ ] **M2 · 编辑器复用与内存收口 + PTY 背压与 Job Object**：
+  - 复用 CodeMirror `EditorView`（切换标签不再销毁重建 DOM 与视图），保存/恢复每标签的滚动位置与选区
+  - `cm.ts` 为 `editorCache` 增加 LRU 容量上限（如最多缓存 12–20 个非脏标签状态，严禁淘汰未保存脏标签）并限制 `history({ minDepth })` 深度
+  - 解除编辑期高频写入 Zustand：不再每 140ms 把整份 `doc.toString()` 写入全局 `tabs` 数组（编辑态仅维护轻量的 `dirty` 标记，保存/切换预览/关闭前按需从 `EditorView` 读取全文），光标位置改为轻量局部/节流更新
+  - PTY 端到端背压：`pty.rs` 引入有界缓冲队列（防止 reader 无限 `extend_from_slice`），结合 `terminals.ts` 的 `term.write(data, callback)` 消费确认调节读取节奏，并对未挂载前的 `pendingOut` 设容量上限
+  - Windows 进程树绑定：`pty.rs`（及 `tsc.rs` 如适用）在 Windows 上接入 Win32 Job Object（`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`），保留 `taskkill /T /F` 作为兜底，确保应用异常崩溃也不留孤儿进程
+- [ ] **M3 · Git 安全加固 + 启动与按需加载收敛**：
+  - `git.rs` 增加按仓库粒度的异步写操作互斥锁（`tokio::sync::Mutex`），防止应用内部并发写冲突
+  - `git.rs` 的 `detect_operation` 改用 `git rev-parse --git-path` 兼容 Git Worktree
+  - `git_resolve_take_local` 改用显式绑定远端 SHA 的 `--force-with-lease=<ref>:<expected-sha>`；破坏性操作（`git_resolve_take_remote`、`git_resolve_take_local`、`git_discard`）前重新校验 HEAD/upstream/冲突状态并在 `git_tests.rs` 补齐单测
+  - 启动与按需加载优化：`projectActions.ts` 延迟 `ensureFileList` 到打开 QuickOpen 时触发；`BottomPanel` 仅在首次切换到对应 Tab 时挂载（隐藏终端仍保持后台运行）；`DiffView` / `MarkdownPreview` / `LogView` 等重型模块按需加载；`tsc` 保存与外部变更防抖调整为 2000–3000ms，支持根目录 `references`（`tsc -b --noEmit`）且检查期间在 UI 标记旧诊断为“待更新”
 
 ## Phase 0：V1 收尾验证与修补（优先）
 
