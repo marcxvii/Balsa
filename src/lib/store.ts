@@ -1,0 +1,496 @@
+import { create } from "zustand";
+import type {
+  CommitDetail,
+  CommitInfo,
+  DiffResult,
+  DirEntryInfo,
+  GitBranches,
+  GitStatus,
+  PackageInfo,
+  SearchResult,
+  ShellInfo,
+  TsCheckResult,
+} from "../types";
+
+export type SidebarView = "files" | "search" | "git" | "scripts";
+export type BottomTab = "terminal" | "problems" | "output";
+export type MainView = "editor" | "log";
+export type Theme = "dark" | "light";
+export type PullMode = "merge" | "rebase";
+
+export interface EditorTab {
+  id: string;
+  kind: "file" | "diff";
+  path: string;
+  title: string;
+  content: string;
+  savedContent: string;
+  mtime: number;
+  editMode: boolean;
+  rev: number;
+  loading: boolean;
+  error: string | null;
+  externalChange: boolean;
+  externalContent: string | null;
+  diff: DiffResult | null;
+  jumpLine: number | null;
+  jumpColumn: number | null;
+  jumpSeq: number;
+}
+
+export interface TerminalTabMeta {
+  id: string;
+  title: string;
+  cwd: string;
+  shellLabel: string;
+  exited: boolean;
+}
+
+export interface ToastMsg {
+  id: number;
+  kind: "info" | "success" | "error";
+  text: string;
+}
+
+export interface ConfirmRequest {
+  title: string;
+  message: string;
+  confirmLabel: string;
+  danger: boolean;
+  resolve: (ok: boolean) => void;
+}
+
+export type ConflictStep = "choose" | "confirm-remote" | "confirm-local" | "lease-rejected";
+
+export interface ConflictState {
+  open: boolean;
+  reason: "pull" | "push" | "existing" | "other";
+  files: string[];
+  message: string;
+  detail: string;
+  step: ConflictStep;
+  busy: boolean;
+  busyLabel: string;
+  resultOutput: string | null;
+  resultOk: boolean | null;
+}
+
+export interface GitOutputState {
+  title: string;
+  ok: boolean;
+  output: string;
+  time: string;
+}
+
+export interface CursorPos {
+  line: number;
+  column: number;
+}
+
+function loadJson<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function saveJson(key: string, value: unknown) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // ignore storage failures
+  }
+}
+
+function loadTheme(): Theme {
+  try {
+    const t = localStorage.getItem("balsa.theme");
+    if (t === "light" || t === "dark") return t;
+  } catch {
+    // ignore
+  }
+  return "dark";
+}
+
+const layout = loadJson("balsa.layout", { sidebarWidth: 280, bottomHeight: 230, bottomVisible: true });
+const savedSettings = loadJson("balsa.settings", {
+  pullMode: "merge" as PullMode,
+  tsAuto: true,
+  scriptsSort: "definition" as "definition" | "alphabetical",
+  pmOverrides: {} as Record<string, string>,
+});
+const savedRecent = loadJson<string[]>("balsa.recent", []);
+const savedShell = (() => {
+  try {
+    return localStorage.getItem("balsa.shell") || null;
+  } catch {
+    return null;
+  }
+})();
+
+export function persistSettings(s: AppState) {
+  saveJson("balsa.settings", {
+    pullMode: s.pullMode,
+    tsAuto: s.tsAuto,
+    scriptsSort: s.scriptsSort,
+    pmOverrides: s.pmOverrides,
+  });
+}
+
+export const emptyGitOutput: GitOutputState = { title: "", ok: true, output: "", time: "" };
+
+export const closedConflict: ConflictState = {
+  open: false,
+  reason: "other",
+  files: [],
+  message: "",
+  detail: "",
+  step: "choose",
+  busy: false,
+  busyLabel: "",
+  resultOutput: null,
+  resultOk: null,
+};
+
+let toastSeq = 0;
+let tabSeq = 0;
+export function nextTabId(prefix: string): string {
+  tabSeq += 1;
+  return `${prefix}:${Date.now().toString(36)}:${tabSeq}`;
+}
+
+export interface AppState {
+  // project
+  projectRoot: string | null;
+  projectName: string;
+  recentProjects: string[];
+  mainView: MainView;
+
+  // layout / ui
+  theme: Theme;
+  sidebarView: SidebarView;
+  sidebarHidden: boolean;
+  sidebarWidth: number;
+  bottomVisible: boolean;
+  bottomHeight: number;
+  bottomTab: BottomTab;
+
+  // explorer
+  dirCache: Record<string, DirEntryInfo[]>;
+  expandedDirs: Record<string, boolean>;
+  fileList: string[];
+  fileListLoaded: boolean;
+
+  // editor tabs
+  tabs: EditorTab[];
+  activeTabId: string | null;
+  cursor: CursorPos;
+
+  // quick open
+  quickOpen: boolean;
+
+  // search
+  searchQuery: string;
+  searchRegex: boolean;
+  searchCaseSensitive: boolean;
+  searchResult: SearchResult | null;
+  searchLoading: boolean;
+  searchError: string | null;
+
+  // git commit panel
+  gitStatus: GitStatus | null;
+  gitLoading: boolean;
+  gitBusy: string | null;
+  gitUnselected: Record<string, boolean>;
+  commitMessage: string;
+  pullMode: PullMode;
+  gitOutput: GitOutputState;
+
+  // git log
+  logCommits: CommitInfo[];
+  logBranches: GitBranches;
+  logBranch: string;
+  logSearch: string;
+  logAuthor: string;
+  logLoading: boolean;
+  logHasMore: boolean;
+  logDetail: CommitDetail | null;
+  logDetailLoading: boolean;
+  logDetailHash: string | null;
+  logRequestSeq: number;
+
+  // packages / scripts
+  packages: PackageInfo[];
+  packagesLoading: boolean;
+  pmOverrides: Record<string, string>;
+  scriptsFilter: string;
+  scriptsSort: "definition" | "alphabetical";
+
+  // tsc
+  tsResult: TsCheckResult | null;
+  tsChecking: boolean;
+  tsAuto: boolean;
+  tsError: string | null;
+
+  // terminals
+  shells: ShellInfo[];
+  selectedShell: string | null;
+  terminals: TerminalTabMeta[];
+  activeTerminalId: string | null;
+
+  // overlays
+  conflict: ConflictState;
+  confirm: ConfirmRequest | null;
+  toasts: ToastMsg[];
+
+  // generic partial update
+  patch: (partial: Partial<AppState>) => void;
+
+  // theme
+  setTheme: (theme: Theme) => void;
+
+  // recent
+  addRecent: (root: string) => void;
+  removeRecent: (root: string) => void;
+
+  // tabs
+  addTab: (tab: EditorTab) => void;
+  activateTab: (id: string) => void;
+  patchTab: (id: string, partial: Partial<EditorTab>) => void;
+  closeTabState: (id: string) => void;
+
+  // toasts / confirm
+  toast: (text: string, kind?: ToastMsg["kind"]) => void;
+  dismissToast: (id: number) => void;
+  confirmAction: (opts: { title: string; message: string; confirmLabel?: string; danger?: boolean }) => Promise<boolean>;
+  resolveConfirm: (ok: boolean) => void;
+
+  // git selection helpers
+  toggleGitUnselected: (path: string) => void;
+  setGitUnselectedMany: (paths: string[], unselected: boolean) => void;
+  setAllGitUnselected: (unselected: boolean) => void;
+
+  // settings
+  setPullMode: (mode: PullMode) => void;
+  setTsAuto: (value: boolean) => void;
+  setScriptsSort: (value: "definition" | "alphabetical") => void;
+  setPmOverride: (dir: string, pm: string | null) => void;
+  setSelectedShell: (path: string | null) => void;
+
+  // layout persistence
+  persistLayout: () => void;
+}
+
+export const useApp = create<AppState>((set, get) => ({
+  projectRoot: null,
+  projectName: "",
+  recentProjects: Array.isArray(savedRecent) ? savedRecent : [],
+  mainView: "editor",
+
+  theme: loadTheme(),
+  sidebarView: "files",
+  sidebarHidden: false,
+  sidebarWidth: Math.min(640, Math.max(200, Number(layout.sidebarWidth) || 280)),
+  bottomVisible: layout.bottomVisible !== false,
+  bottomHeight: Math.min(720, Math.max(120, Number(layout.bottomHeight) || 230)),
+  bottomTab: "terminal",
+
+  dirCache: {},
+  expandedDirs: {},
+  fileList: [],
+  fileListLoaded: false,
+
+  tabs: [],
+  activeTabId: null,
+  cursor: { line: 1, column: 1 },
+
+  quickOpen: false,
+
+  searchQuery: "",
+  searchRegex: false,
+  searchCaseSensitive: false,
+  searchResult: null,
+  searchLoading: false,
+  searchError: null,
+
+  gitStatus: null,
+  gitLoading: false,
+  gitBusy: null,
+  gitUnselected: {},
+  commitMessage: "",
+  pullMode: savedSettings.pullMode === "rebase" ? "rebase" : "merge",
+  gitOutput: emptyGitOutput,
+
+  logCommits: [],
+  logBranches: { current: null, branches: [] },
+  logBranch: "",
+  logSearch: "",
+  logAuthor: "",
+  logLoading: false,
+  logHasMore: false,
+  logDetail: null,
+  logDetailLoading: false,
+  logDetailHash: null,
+  logRequestSeq: 0,
+
+  packages: [],
+  packagesLoading: false,
+  pmOverrides: savedSettings.pmOverrides && typeof savedSettings.pmOverrides === "object" ? savedSettings.pmOverrides : {},
+  scriptsFilter: "",
+  scriptsSort: savedSettings.scriptsSort === "alphabetical" ? "alphabetical" : "definition",
+
+  tsResult: null,
+  tsChecking: false,
+  tsAuto: savedSettings.tsAuto !== false,
+  tsError: null,
+
+  shells: [],
+  selectedShell: savedShell,
+  terminals: [],
+  activeTerminalId: null,
+
+  conflict: closedConflict,
+  confirm: null,
+  toasts: [],
+
+  patch: (partial) => set(partial),
+
+  setTheme: (theme) => {
+    try {
+      localStorage.setItem("balsa.theme", theme);
+    } catch {
+      // ignore
+    }
+    document.documentElement.dataset.theme = theme;
+    set({ theme });
+  },
+
+  addRecent: (root) => {
+    const list = [root, ...get().recentProjects.filter((p) => p !== root)].slice(0, 10);
+    saveJson("balsa.recent", list);
+    set({ recentProjects: list });
+  },
+
+  removeRecent: (root) => {
+    const list = get().recentProjects.filter((p) => p !== root);
+    saveJson("balsa.recent", list);
+    set({ recentProjects: list });
+  },
+
+  addTab: (tab) => set((s) => ({ tabs: [...s.tabs, tab], activeTabId: tab.id })),
+
+  activateTab: (id) => set((s) => (s.tabs.some((t) => t.id === id) ? { activeTabId: id } : {})),
+
+  patchTab: (id, partial) =>
+    set((s) => ({ tabs: s.tabs.map((t) => (t.id === id ? { ...t, ...partial } : t)) })),
+
+  closeTabState: (id) =>
+    set((s) => {
+      const idx = s.tabs.findIndex((t) => t.id === id);
+      if (idx === -1) return {};
+      const tabs = s.tabs.filter((t) => t.id !== id);
+      let activeTabId = s.activeTabId;
+      if (s.activeTabId === id) {
+        const next = tabs[idx] ?? tabs[idx - 1] ?? null;
+        activeTabId = next ? next.id : null;
+      }
+      return { tabs, activeTabId };
+    }),
+
+  toast: (text, kind = "info") => {
+    toastSeq += 1;
+    const id = toastSeq;
+    set((s) => ({ toasts: [...s.toasts.slice(-4), { id, kind, text }] }));
+    window.setTimeout(() => {
+      set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
+    }, kind === "error" ? 6000 : 3200);
+  },
+
+  dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
+
+  confirmAction: ({ title, message, confirmLabel = "确认", danger = false }) =>
+    new Promise<boolean>((resolve) => {
+      set({ confirm: { title, message, confirmLabel, danger, resolve } });
+    }),
+
+  resolveConfirm: (ok) => {
+    const c = get().confirm;
+    set({ confirm: null });
+    c?.resolve(ok);
+  },
+
+  toggleGitUnselected: (path) =>
+    set((s) => {
+      const next = { ...s.gitUnselected };
+      if (next[path]) delete next[path];
+      else next[path] = true;
+      return { gitUnselected: next };
+    }),
+
+  setGitUnselectedMany: (paths, unselected) =>
+    set((s) => {
+      const next = { ...s.gitUnselected };
+      for (const p of paths) {
+        if (unselected) next[p] = true;
+        else delete next[p];
+      }
+      return { gitUnselected: next };
+    }),
+
+  setAllGitUnselected: (unselected) =>
+    set((s) => {
+      if (!unselected) return { gitUnselected: {} };
+      const next: Record<string, boolean> = {};
+      for (const f of s.gitStatus?.files ?? []) next[f.path] = true;
+      return { gitUnselected: next };
+    }),
+
+  setPullMode: (mode) => {
+    set({ pullMode: mode });
+    persistSettings(get());
+  },
+
+  setTsAuto: (value) => {
+    set({ tsAuto: value });
+    persistSettings(get());
+  },
+
+  setScriptsSort: (value) => {
+    set({ scriptsSort: value });
+    persistSettings(get());
+  },
+
+  setPmOverride: (dir, pm) => {
+    const next = { ...get().pmOverrides };
+    if (pm) next[dir] = pm;
+    else delete next[dir];
+    set({ pmOverrides: next });
+    persistSettings(get());
+  },
+
+  setSelectedShell: (path) => {
+    try {
+      if (path) localStorage.setItem("balsa.shell", path);
+      else localStorage.removeItem("balsa.shell");
+    } catch {
+      // ignore
+    }
+    set({ selectedShell: path });
+  },
+
+  persistLayout: () => {
+    const s = get();
+    saveJson("balsa.layout", {
+      sidebarWidth: s.sidebarWidth,
+      bottomHeight: s.bottomHeight,
+      bottomVisible: s.bottomVisible,
+    });
+  },
+}));
+
+export function getState(): AppState {
+  return useApp.getState();
+}

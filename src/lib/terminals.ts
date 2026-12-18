@@ -1,0 +1,534 @@
+import { Channel, invoke } from "@tauri-apps/api/core";
+import { FitAddon } from "@xterm/addon-fit";
+import { Terminal, type ITheme } from "@xterm/xterm";
+import "@xterm/xterm/css/xterm.css";
+import type { PackageInfo, PtyInfo } from "../types";
+import { getState, type TerminalTabMeta } from "./store";
+
+const FRAME_DATA = 0;
+const FRAME_EXIT = 1;
+const FRAME_ERROR = 2;
+const SCROLLBACK_LINES = 4000;
+
+function terminalTheme(theme: "dark" | "light"): ITheme {
+  if (theme === "light") {
+    return {
+      background: "#ffffff",
+      foreground: "#24292f",
+      cursor: "#2563eb",
+      cursorAccent: "#ffffff",
+      selectionBackground: "rgba(37, 99, 235, 0.22)",
+      black: "#24292f",
+      red: "#cf222e",
+      green: "#116329",
+      yellow: "#9a6700",
+      blue: "#0969da",
+      magenta: "#8250df",
+      cyan: "#1b7c83",
+      white: "#6e7781",
+      brightBlack: "#57606a",
+      brightRed: "#a40e26",
+      brightGreen: "#1a7f37",
+      brightYellow: "#7d4e00",
+      brightBlue: "#218bff",
+      brightMagenta: "#a475f9",
+      brightCyan: "#3192aa",
+      brightWhite: "#8c959f",
+    };
+  }
+  return {
+    background: "#0d1117",
+    foreground: "#d7dce5",
+    cursor: "#7aa2f7",
+    cursorAccent: "#0d1117",
+    selectionBackground: "rgba(122, 162, 247, 0.3)",
+    black: "#151923",
+    red: "#f7768e",
+    green: "#9ece6a",
+    yellow: "#e0af68",
+    blue: "#7aa2f7",
+    magenta: "#bb9af7",
+    cyan: "#7dcfff",
+    white: "#c0caf5",
+    brightBlack: "#565f89",
+    brightRed: "#ff9aae",
+    brightGreen: "#b9f27c",
+    brightYellow: "#f0c27a",
+    brightBlue: "#9ab8ff",
+    brightMagenta: "#d0aaff",
+    brightCyan: "#9be2ff",
+    brightWhite: "#ffffff",
+  };
+}
+
+function quoteArg(value: string): string {
+  if (/^[A-Za-z0-9_:@./-]+$/.test(value)) return value;
+  return `"${value.replace(/"/g, '\\"')}"`;
+}
+
+function toBytes(buf: ArrayBuffer | Uint8Array | number[]): Uint8Array {
+  if (buf instanceof Uint8Array) return buf;
+  if (Array.isArray(buf)) return Uint8Array.from(buf);
+  return new Uint8Array(buf);
+}
+
+interface LiveTerminal {
+  id: string;
+  title: string;
+  cwd: string;
+  term: Terminal;
+  fit: FitAddon;
+  opened: boolean;
+  el: HTMLElement | null;
+  ready: Promise<void>;
+  resolveReady: () => void;
+  readyResolved: boolean;
+  exited: boolean;
+  disposed: boolean;
+  pendingOut: Uint8Array[];
+  resizeObs: ResizeObserver | null;
+  resizeTimer: number | undefined;
+  webgl: { dispose: () => void } | null;
+}
+
+class TerminalManager {
+  private lives = new Map<string, LiveTerminal>();
+  private seq = 0;
+  private theme: "dark" | "light" = "dark";
+
+  setTheme(theme: "dark" | "light"): void {
+    this.theme = theme;
+    for (const live of this.lives.values()) {
+      if (live.disposed) continue;
+      try {
+        live.term.options.theme = terminalTheme(theme);
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  private markExited(id: string): void {
+    const s = getState();
+    if (!s.terminals.some((t) => t.id === id && !t.exited)) return;
+    getState().patch({
+      terminals: s.terminals.map((t) => (t.id === id ? { ...t, exited: true } : t)),
+    });
+  }
+
+  private resolve(live: LiveTerminal): void {
+    if (!live.readyResolved) {
+      live.readyResolved = true;
+      live.resolveReady();
+    }
+  }
+
+  private handleFrame(live: LiveTerminal, raw: ArrayBuffer | Uint8Array | number[]): void {
+    if (live.disposed) return;
+    const arr = toBytes(raw);
+    if (arr.length === 0) return;
+    const tag = arr[0];
+    const payload = arr.subarray(1);
+    if (tag === FRAME_DATA) {
+      const data = payload.slice();
+      if (!live.opened) live.pendingOut.push(data);
+      else live.term.write(data);
+    } else if (tag === FRAME_EXIT) {
+      live.exited = true;
+      this.resolve(live);
+      const notice = new TextEncoder().encode("\r\n\x1b[90m[进程已退出]\x1b[0m\r\n");
+      if (!live.opened) live.pendingOut.push(notice);
+      else live.term.write(notice);
+      this.markExited(live.id);
+    } else if (tag === FRAME_ERROR) {
+      const msg = new TextDecoder().decode(payload);
+      if (live.opened) live.term.write(`\r\n\x1b[31m[终端错误] ${msg}\x1b[0m\r\n`);
+    }
+  }
+
+  private attachInput(live: LiveTerminal): void {
+    const { term } = live;
+    term.onData((data) => {
+      if (live.disposed || live.exited) return;
+      void invoke("pty_write", { id: live.id, data }).catch(() => undefined);
+    });
+    term.onResize(({ cols, rows }) => {
+      if (live.disposed) return;
+      window.clearTimeout(live.resizeTimer);
+      live.resizeTimer = window.setTimeout(() => {
+        if (live.disposed || live.exited) return;
+        void invoke("pty_resize", { id: live.id, cols, rows }).catch(() => undefined);
+      }, 60);
+    });
+    term.attachCustomKeyEventHandler((ev) => {
+      if (ev.type !== "keydown") return true;
+      const code = ev.code;
+      if (ev.ctrlKey && ev.shiftKey && code === "KeyC") {
+        const sel = term.getSelection();
+        if (sel) void navigator.clipboard.writeText(sel).catch(() => undefined);
+        return false;
+      }
+      if (ev.metaKey && code === "KeyC" && term.hasSelection()) {
+        const sel = term.getSelection();
+        if (sel) void navigator.clipboard.writeText(sel).catch(() => undefined);
+        return false;
+      }
+      if ((ev.ctrlKey || ev.metaKey) && code === "KeyV") {
+        navigator.clipboard
+          .readText()
+          .then((text) => {
+            if (text && !live.disposed && !live.exited) term.paste(text);
+          })
+          .catch(() => undefined);
+        return false;
+      }
+      return true;
+    });
+  }
+
+  async createSession(opts: {
+    title?: string;
+    cwd?: string;
+    shell?: string | null;
+    startCommand?: string;
+    note?: string;
+  }): Promise<string | null> {
+    const s = getState();
+    const root = s.projectRoot;
+    if (!root) return null;
+    this.seq += 1;
+    const id = `term-${Date.now().toString(36)}-${this.seq}`;
+    const cwd = (opts.cwd || root).replace(/[\\/]+$/, "") || root;
+    const title = opts.title || `终端 ${s.terminals.length + 1}`;
+    const shellPath = opts.shell !== undefined ? opts.shell : s.selectedShell || null;
+
+    const term = new Terminal({
+      allowProposedApi: true,
+      cursorBlink: false,
+      fontFamily: '"Cascadia Mono", "JetBrains Mono", Consolas, "Courier New", monospace',
+      fontSize: 13,
+      lineHeight: 1.25,
+      scrollback: SCROLLBACK_LINES,
+      theme: terminalTheme(this.theme),
+      convertEol: false,
+      drawBoldTextInBrightColors: true,
+      scrollOnUserInput: true,
+    });
+    const fit = new FitAddon();
+    term.loadAddon(fit);
+
+    let resolveReady!: () => void;
+    const ready = new Promise<void>((resolve) => {
+      resolveReady = resolve;
+    });
+
+    const live: LiveTerminal = {
+      id,
+      title,
+      cwd,
+      term,
+      fit,
+      opened: false,
+      el: null,
+      ready,
+      resolveReady,
+      readyResolved: false,
+      exited: false,
+      disposed: false,
+      pendingOut: [],
+      resizeObs: null,
+      resizeTimer: undefined,
+      webgl: null,
+    };
+    this.lives.set(id, live);
+
+    const meta: TerminalTabMeta = {
+      id,
+      title,
+      cwd,
+      shellLabel: "",
+      exited: false,
+    };
+    getState().patch({
+      terminals: [...getState().terminals, meta],
+      activeTerminalId: id,
+      bottomVisible: true,
+      bottomTab: "terminal",
+    });
+    this.attachInput(live);
+
+    void (async () => {
+      try {
+        const channel = new Channel<ArrayBuffer>();
+        channel.onmessage = (buf) => this.handleFrame(live, buf);
+        const info = await invoke<PtyInfo>("pty_create", {
+          id,
+          cwd,
+          cols: 100,
+          rows: 28,
+          shell: shellPath,
+          onEvent: channel,
+        });
+        if (live.disposed) return;
+        live.title = title;
+        getState().patch({
+          terminals: getState().terminals.map((t) =>
+            t.id === id ? { ...t, shellLabel: info.shell_label } : t,
+          ),
+        });
+        this.resolve(live);
+        if (opts.startCommand) {
+          window.setTimeout(() => {
+            if (!live.disposed && !live.exited) void this.write(id, `${opts.startCommand}\r`);
+          }, 80);
+        }
+        if (getState().activeTerminalId === id && getState().bottomVisible) {
+          this.focus(id);
+        }
+        void root;
+      } catch (e) {
+        if (live.disposed) return;
+        live.exited = true;
+        this.resolve(live);
+        live.term.write(`\r\n\x1b[31m[终端启动失败] ${String(e)}\x1b[0m\r\n`);
+        this.markExited(id);
+      }
+    })();
+
+    return id;
+  }
+
+  async createDefault(shell?: string | null): Promise<string | null> {
+    return this.createSession({ shell: shell === undefined ? undefined : shell });
+  }
+
+  mount(id: string, el: HTMLElement): void {
+    const live = this.lives.get(id);
+    if (!live || live.disposed) return;
+    if (live.el === el && live.opened) return;
+    live.el = el;
+    if (!live.opened) {
+      live.term.open(el);
+      live.opened = true;
+      for (const chunk of live.pendingOut) live.term.write(chunk);
+      live.pendingOut = [];
+    }
+    live.resizeObs?.disconnect();
+    live.resizeObs = new ResizeObserver(() => this.fit(id));
+    live.resizeObs.observe(el);
+    this.fit(id);
+    if (getState().activeTerminalId === id) live.term.focus();
+  }
+
+  unmount(id: string, el: HTMLElement): void {
+    const live = this.lives.get(id);
+    if (!live || live.el !== el) return;
+    live.resizeObs?.disconnect();
+    live.resizeObs = null;
+    live.el = null;
+  }
+
+  fit(id: string): void {
+    const live = this.lives.get(id);
+    if (!live || live.disposed || !live.el) return;
+    const rect = live.el.getBoundingClientRect();
+    if (rect.width < 24 || rect.height < 24) return;
+    try {
+      live.fit.fit();
+    } catch {
+      // ignore transient layout errors
+    }
+  }
+
+  refitAll(): void {
+    for (const id of this.lives.keys()) this.fit(id);
+  }
+
+  async write(id: string, data: string): Promise<void> {
+    const live = this.lives.get(id);
+    if (!live || live.disposed) return;
+    await live.ready;
+    if (live.disposed || live.exited) return;
+    try {
+      await invoke("pty_write", { id, data });
+    } catch {
+      // terminal may have exited between checks
+    }
+  }
+
+  focus(id: string): void {
+    const live = this.lives.get(id);
+    if (!live || live.disposed) return;
+    try {
+      live.term.focus();
+    } catch {
+      // ignore
+    }
+  }
+
+  activate(id: string): void {
+    const live = this.lives.get(id);
+    if (!live) return;
+    getState().patch({
+      activeTerminalId: id,
+      bottomVisible: true,
+      bottomTab: "terminal",
+    });
+    window.setTimeout(() => {
+      this.fit(id);
+      this.focus(id);
+    }, 30);
+  }
+
+  rename(id: string, title: string): void {
+    const trimmed = title.trim();
+    if (!trimmed) return;
+    const live = this.lives.get(id);
+    if (live) live.title = trimmed;
+    getState().patch({
+      terminals: getState().terminals.map((t) => (t.id === id ? { ...t, title: trimmed } : t)),
+    });
+  }
+
+  clear(id: string): void {
+    const live = this.lives.get(id);
+    if (!live || live.disposed) return;
+    live.term.clear();
+    live.term.focus();
+  }
+
+  disposeSession(id: string): void {
+    const live = this.lives.get(id);
+    this.lives.delete(id);
+    if (live) {
+      live.disposed = true;
+      this.resolve(live);
+      live.resizeObs?.disconnect();
+      live.resizeObs = null;
+      window.clearTimeout(live.resizeTimer);
+      try {
+        live.webgl?.dispose();
+      } catch {
+        // ignore
+      }
+      live.webgl = null;
+      try {
+        live.term.dispose();
+      } catch {
+        // ignore
+      }
+    }
+    void invoke("pty_kill", { id }).catch(() => undefined);
+    const cur = getState();
+    const idx = cur.terminals.findIndex((t) => t.id === id);
+    const rest = cur.terminals.filter((t) => t.id !== id);
+    let active = cur.activeTerminalId;
+    if (active === id) {
+      const next = rest[idx] ?? rest[idx - 1] ?? null;
+      active = next ? next.id : null;
+    }
+    getState().patch({ terminals: rest, activeTerminalId: active });
+  }
+
+  disposeAll(): void {
+    const lives = Array.from(this.lives.values());
+    this.lives.clear();
+    for (const live of lives) {
+      live.disposed = true;
+      this.resolve(live);
+      live.resizeObs?.disconnect();
+      live.resizeObs = null;
+      window.clearTimeout(live.resizeTimer);
+      try {
+        live.webgl?.dispose();
+      } catch {
+        // ignore
+      }
+      live.webgl = null;
+      try {
+        live.term.dispose();
+      } catch {
+        // ignore
+      }
+      void invoke("pty_kill", { id: live.id }).catch(() => undefined);
+    }
+    getState().patch({ terminals: [], activeTerminalId: null });
+  }
+
+  async toggleWebgl(id: string): Promise<boolean> {
+    const live = this.lives.get(id);
+    if (!live || live.disposed) return false;
+    if (live.webgl) {
+      try {
+        live.webgl.dispose();
+      } catch {
+        // ignore
+      }
+      live.webgl = null;
+      try {
+        live.term.options.theme = terminalTheme(this.theme);
+      } catch {
+        // ignore
+      }
+      return false;
+    }
+    try {
+      const mod = await import("@xterm/addon-webgl");
+      if (live.disposed) return false;
+      const addon = new mod.WebglAddon();
+      live.term.loadAddon(addon);
+      addon.onContextLoss(() => {
+        try {
+          addon.dispose();
+        } catch {
+          // ignore
+        }
+        live.webgl = null;
+        getState().toast("WebGL 上下文丢失，已回退到 DOM 渲染", "info");
+      });
+      live.webgl = addon;
+      return true;
+    } catch (e) {
+      getState().toast(`加载 WebGL 渲染器失败: ${e}`, "error");
+      return false;
+    }
+  }
+
+  async runScriptFromPackage(pkg: PackageInfo, scriptName: string): Promise<void> {
+    const s = getState();
+    const root = s.projectRoot;
+    if (!root) return;
+    const script = pkg.scripts.find((sc) => sc.name === scriptName);
+    if (!script) return;
+    const pm = s.pmOverrides[pkg.dir] || pkg.package_manager || "npm";
+    const cwd = pkg.dir ? `${root.replace(/[\\/]+$/, "")}/${pkg.dir}` : root;
+    const dirTag = pkg.is_root ? "" : ` · ${pkg.dir.split("/").pop()}`;
+    const title = `${scriptName}${dirTag}`;
+    const command = `${pm} run ${quoteArg(scriptName)}`;
+    await this.runCommand(title, cwd, command);
+  }
+
+  async runCommand(title: string, cwd: string, command: string): Promise<void> {
+    const normalizedCwd = cwd.replace(/[\\/]+$/, "");
+    const existing = getState().terminals.find(
+      (t) => t.title === title && t.cwd.replace(/[\\/]+$/, "") === normalizedCwd,
+    );
+    if (existing && this.lives.has(existing.id) && !existing.exited) {
+      const live = this.lives.get(existing.id)!;
+      this.activate(existing.id);
+      await live.ready;
+      if (!live.disposed && !live.exited) {
+        await this.write(existing.id, "\x03");
+        await new Promise((r) => window.setTimeout(r, 160));
+        await this.write(existing.id, `${command}\r`);
+      }
+      return;
+    }
+    if (existing) {
+      this.disposeSession(existing.id);
+    }
+    await this.createSession({ title, cwd: normalizedCwd, startCommand: command });
+  }
+}
+
+export const terminalManager = new TerminalManager();

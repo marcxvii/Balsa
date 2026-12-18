@@ -1,0 +1,434 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command as StdCommand, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::time::Instant;
+
+use regex::Regex;
+use serde::Serialize;
+use serde_json::Value;
+use tauri::State;
+use tokio::process::Command;
+
+use crate::scripts::detect_pm_for_dir;
+use crate::state::AppState;
+use crate::util::{decode_output, hide_console, hide_console_tokio, normalize_rel};
+
+#[derive(Default)]
+pub struct TscState {
+    pub pid: Mutex<Option<u32>>,
+    pub seq: std::sync::Arc<AtomicU64>,
+    pub spawn_lock: Mutex<()>,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct Diagnostic {
+    pub file: String,
+    pub line: usize,
+    pub column: usize,
+    pub severity: String,
+    pub code: String,
+    pub message: String,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct UmiInfo {
+    pub is_umi: bool,
+    pub framework: Option<String>,
+    pub has_src_umi: bool,
+    pub setup_command: Option<String>,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct TsCheckResult {
+    pub status: String,
+    pub tsc_kind: String,
+    pub tsc_path: Option<String>,
+    pub diagnostics: Vec<Diagnostic>,
+    pub raw_output: String,
+    pub exit_code: Option<i32>,
+    pub duration_ms: u64,
+    pub umi: UmiInfo,
+}
+
+pub fn kill_pid_tree(pid: u32) {
+    #[cfg(windows)]
+    {
+        let mut cmd = StdCommand::new("taskkill");
+        cmd.args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        hide_console(&mut cmd);
+        let _ = cmd.output();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = StdCommand::new("kill")
+            .args(["-9", &pid.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .output();
+    }
+}
+
+fn parse_pm_field(raw: &str) -> Option<String> {
+    let name = raw.split('@').next().unwrap_or("").trim().to_ascii_lowercase();
+    match name.as_str() {
+        "npm" | "pnpm" | "yarn" | "bun" => Some(name),
+        _ => None,
+    }
+}
+
+fn detect_umi(root: &Path) -> UmiInfo {
+    let mut dep_max = false;
+    let mut dep_umi = false;
+    let mut own_pm: Option<String> = None;
+    if let Ok(text) = fs::read_to_string(root.join("package.json")) {
+        if let Ok(value) = serde_json::from_str::<Value>(&text) {
+            for section in ["dependencies", "devDependencies", "peerDependencies"] {
+                if let Some(obj) = value.get(section).and_then(|v| v.as_object()) {
+                    if obj.contains_key("@umijs/max") {
+                        dep_max = true;
+                    }
+                    if obj.contains_key("umi") {
+                        dep_umi = true;
+                    }
+                }
+            }
+            own_pm = value
+                .get("packageManager")
+                .and_then(|v| v.as_str())
+                .and_then(parse_pm_field);
+        }
+    }
+
+    let config_candidates = [
+        ".umirc.ts",
+        ".umirc.js",
+        ".umirc.mjs",
+        ".umirc.cjs",
+        ".umirc.tsx",
+        ".umirc.jsx",
+        "config/config.ts",
+        "config/config.js",
+        "config/config.mjs",
+        "config/config.tsx",
+    ];
+    let mut config_exists = false;
+    let mut config_mentions_max = false;
+    for cand in config_candidates {
+        let p = root.join(cand.replace('/', std::path::MAIN_SEPARATOR_STR));
+        if p.is_file() {
+            config_exists = true;
+            if let Ok(text) = fs::read_to_string(&p) {
+                if text.contains("@umijs/max") {
+                    config_mentions_max = true;
+                }
+            }
+        }
+    }
+
+    let is_umi = dep_max || dep_umi || config_exists;
+    if !is_umi {
+        return UmiInfo {
+            is_umi: false,
+            framework: None,
+            has_src_umi: false,
+            setup_command: None,
+        };
+    }
+    let framework = if dep_max || config_mentions_max {
+        "max"
+    } else {
+        "umi"
+    };
+    let has_src_umi = root.join("src").join(".umi").is_dir();
+    let setup_command = if has_src_umi {
+        None
+    } else {
+        let (pm, _) = detect_pm_for_dir(root, root, own_pm.as_deref());
+        let bin = if framework == "max" { "max" } else { "umi" };
+        let cmd = match pm.as_str() {
+            "pnpm" => format!("pnpm exec {} setup", bin),
+            "yarn" => format!("yarn {} setup", bin),
+            "bun" => format!("bunx {} setup", bin),
+            _ => format!("npx {} setup", bin),
+        };
+        Some(cmd)
+    };
+    UmiInfo {
+        is_umi: true,
+        framework: Some(framework.to_string()),
+        has_src_umi,
+        setup_command,
+    }
+}
+
+fn find_tsc(root: &Path) -> (String, Option<String>) {
+    let bin_dir = root.join("node_modules").join(".bin");
+    #[cfg(windows)]
+    let local_candidates = ["tsc.cmd", "tsc.exe", "tsc.bat", "tsc"];
+    #[cfg(not(windows))]
+    let local_candidates = ["tsc"];
+    for name in local_candidates {
+        let p = bin_dir.join(name);
+        if p.is_file() {
+            return ("local".to_string(), Some(p.to_string_lossy().to_string()));
+        }
+    }
+
+    #[cfg(windows)]
+    let mut cmd = {
+        let mut c = StdCommand::new("where.exe");
+        c.arg("tsc");
+        c
+    };
+    #[cfg(not(windows))]
+    let mut cmd = {
+        let mut c = StdCommand::new("which");
+        c.arg("tsc");
+        c
+    };
+    hide_console(&mut cmd);
+    cmd.stdin(Stdio::null());
+    if let Ok(out) = cmd.output() {
+        if out.status.success() {
+            let text = decode_output(&out.stdout);
+            let lines: Vec<String> = text
+                .lines()
+                .map(|l| l.trim().to_string())
+                .filter(|l| !l.is_empty())
+                .collect();
+            let preferred = lines
+                .iter()
+                .find(|l| {
+                    let lower = l.to_ascii_lowercase();
+                    lower.ends_with(".cmd") || lower.ends_with(".exe") || lower.ends_with(".bat")
+                })
+                .or_else(|| lines.first());
+            if let Some(path) = preferred {
+                return ("global".to_string(), Some(path.clone()));
+            }
+        }
+    }
+    ("none".to_string(), None)
+}
+
+fn normalize_diag_path(raw: &str, root: &Path) -> String {
+    let p = raw.trim().replace('\\', "/");
+    let root_s = root.to_string_lossy().replace('\\', "/");
+    let root_s = root_s.trim_end_matches('/');
+    let prefix_len = root_s.len();
+    let mut stripped: Option<&str> = None;
+    if p.len() > prefix_len + 1 && p.as_bytes().get(prefix_len) == Some(&b'/') {
+        let head = &p[..prefix_len];
+        let matches = if cfg!(windows) {
+            head.eq_ignore_ascii_case(root_s)
+        } else {
+            head == root_s
+        };
+        if matches {
+            stripped = Some(&p[prefix_len + 1..]);
+        }
+    }
+    normalize_rel(stripped.unwrap_or(&p))
+}
+
+/// Parse `tsc --noEmit --pretty false` output into structured diagnostics.
+/// Handles `path(line,col): error TSxxxx: message`, global `error TSxxxx: message`,
+/// Windows drive paths, and indented continuation lines.
+pub fn parse_tsc_output(raw: &str, root: &Path) -> Vec<Diagnostic> {
+    let re_loc = Regex::new(r"^(.+)\((\d+),(\d+)\):\s+(error|warning)\s+(TS\d+):\s*(.*)$").unwrap();
+    let re_global = Regex::new(r"^(error|warning)\s+(TS\d+):\s*(.*)$").unwrap();
+    let mut out: Vec<Diagnostic> = Vec::new();
+    let text = raw.replace("\r\n", "\n");
+
+    for line in text.split('\n') {
+        if let Some(caps) = re_loc.captures(line) {
+            let file = normalize_diag_path(&caps[1], root);
+            let line_no: usize = caps[2].parse().unwrap_or(0);
+            let col_no: usize = caps[3].parse().unwrap_or(0);
+            out.push(Diagnostic {
+                file,
+                line: line_no,
+                column: col_no,
+                severity: caps[4].to_string(),
+                code: caps[5].to_string(),
+                message: caps[6].trim_end().to_string(),
+            });
+            continue;
+        }
+        if let Some(caps) = re_global.captures(line) {
+            out.push(Diagnostic {
+                file: String::new(),
+                line: 0,
+                column: 0,
+                severity: caps[1].to_string(),
+                code: caps[2].to_string(),
+                message: caps[3].trim_end().to_string(),
+            });
+            continue;
+        }
+        // Indented continuation lines belong to the previous diagnostic.
+        if (line.starts_with(' ') || line.starts_with('\t')) && !line.trim().is_empty() {
+            if let Some(last) = out.last_mut() {
+                last.message.push('\n');
+                last.message.push_str(line.trim_end());
+            }
+        }
+    }
+    out
+}
+
+#[tauri::command]
+pub async fn tsc_check(root: String, state: State<'_, AppState>) -> Result<TsCheckResult, String> {
+    let start = Instant::now();
+    let root_path = PathBuf::from(&root);
+    let umi = detect_umi(&root_path);
+    let (tsc_kind, tsc_path) = find_tsc(&root_path);
+
+    let seq = state.tsc.seq.fetch_add(1, Ordering::SeqCst) + 1;
+    let Some(tsc_file) = tsc_path.clone() else {
+        if let Some(old_pid) = state.tsc.pid.lock().unwrap().take() {
+            kill_pid_tree(old_pid);
+        }
+        return Ok(TsCheckResult {
+            status: "missing".to_string(),
+            tsc_kind: tsc_kind.clone(),
+            tsc_path: None,
+            diagnostics: Vec::new(),
+            raw_output: "未找到本地 node_modules/.bin/tsc，也未在 PATH 中找到全局 tsc。\n请先在项目根目录安装依赖（如 npm install / pnpm install），或全局安装 typescript。".to_string(),
+            exit_code: None,
+            duration_ms: start.elapsed().as_millis() as u64,
+            umi,
+        });
+    };
+
+    // Starting a new check: hold the spawn lock, cancel the previous tsc, spawn the new one.
+    let mut cmd = Command::new(&tsc_file);
+    cmd.args(["--noEmit", "--pretty", "false"])
+        .current_dir(&root_path)
+        .env("NO_COLOR", "1")
+        .env("FORCE_COLOR", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    hide_console_tokio(&mut cmd);
+
+    let child = {
+        let _guard = state.tsc.spawn_lock.lock().unwrap();
+        if let Some(old_pid) = state.tsc.pid.lock().unwrap().take() {
+            kill_pid_tree(old_pid);
+        }
+        match cmd.spawn() {
+            Ok(c) => {
+                if let Some(pid) = c.id() {
+                    *state.tsc.pid.lock().unwrap() = Some(pid);
+                }
+                c
+            }
+            Err(e) => {
+                return Ok(TsCheckResult {
+                    status: "failed".to_string(),
+                    tsc_kind,
+                    tsc_path: Some(tsc_file.clone()),
+                    diagnostics: Vec::new(),
+                    raw_output: format!("启动 tsc 失败（{}）: {}", tsc_file, e),
+                    exit_code: None,
+                    duration_ms: start.elapsed().as_millis() as u64,
+                    umi,
+                });
+            }
+        }
+    };
+    let own_pid = child.id();
+
+    let output = child
+        .wait_with_output()
+        .await
+        .map_err(|e| format!("等待 tsc 退出失败: {}", e))?;
+
+    {
+        let mut guard = state.tsc.pid.lock().unwrap();
+        if *guard == own_pid {
+            *guard = None;
+        }
+    }
+
+    if state.tsc.seq.load(Ordering::SeqCst) != seq {
+        return Ok(TsCheckResult {
+            status: "cancelled".to_string(),
+            tsc_kind,
+            tsc_path: Some(tsc_file),
+            diagnostics: Vec::new(),
+            raw_output: String::new(),
+            exit_code: output.status.code(),
+            duration_ms: start.elapsed().as_millis() as u64,
+            umi,
+        });
+    }
+
+    let stdout = decode_output(&output.stdout);
+    let stderr = decode_output(&output.stderr);
+    let raw_output = match (stdout.trim().is_empty(), stderr.trim().is_empty()) {
+        (true, true) => String::new(),
+        (false, true) => stdout.clone(),
+        (true, false) => stderr.clone(),
+        (false, false) => format!("{}\n{}", stdout.trim_end(), stderr),
+    };
+    let diagnostics = parse_tsc_output(&raw_output, &root_path);
+    let has_errors = diagnostics.iter().any(|d| d.severity == "error");
+    let status = if output.status.success() {
+        "ok"
+    } else if has_errors {
+        "errors"
+    } else {
+        "failed"
+    };
+
+    Ok(TsCheckResult {
+        status: status.to_string(),
+        tsc_kind,
+        tsc_path: Some(tsc_file),
+        diagnostics,
+        raw_output,
+        exit_code: output.status.code(),
+        duration_ms: start.elapsed().as_millis() as u64,
+        umi,
+    })
+}
+
+#[tauri::command]
+pub fn tsc_cancel(state: State<'_, AppState>) {
+    state.tsc.seq.fetch_add(1, Ordering::SeqCst);
+    if let Ok(mut guard) = state.tsc.pid.lock() {
+        if let Some(pid) = guard.take() {
+            kill_pid_tree(pid);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_location_global_and_continuation() {
+        let raw = "src/App.tsx(12,5): error TS2322: Type '{ a: string; }' is not assignable to type 'IntProps'.\n  Types of property 'a' are incompatible.\n    Type 'string' is not assignable to type 'number'.\nC:\\work\\proj\\src\\中文 路径.ts(3,1): error TS2304: Cannot find name 'foo'.\nerror TS18003: No inputs were found in config file.\n";
+        let diags = parse_tsc_output(raw, Path::new("C:\\work\\proj"));
+        assert_eq!(diags.len(), 3);
+        assert_eq!(diags[0].file, "src/App.tsx");
+        assert_eq!(diags[0].line, 12);
+        assert_eq!(diags[0].column, 5);
+        assert_eq!(diags[0].code, "TS2322");
+        assert!(diags[0].message.contains("Types of property 'a' are incompatible."));
+        assert!(diags[0].message.contains("Type 'string' is not assignable to type 'number'."));
+        assert_eq!(diags[1].file, "src/中文 路径.ts");
+        assert_eq!(diags[1].line, 3);
+        assert_eq!(diags[2].file, "");
+        assert_eq!(diags[2].code, "TS18003");
+    }
+}

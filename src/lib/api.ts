@@ -1,0 +1,80 @@
+import { invoke } from "@tauri-apps/api/core";
+import type {
+  CommitDetail,
+  DiffResult,
+  DirEntryInfo,
+  GitBranches,
+  GitOpResult,
+  GitStatus,
+  CommitInfo,
+  PackageInfo,
+  PtyInfo,
+  ReadFileResult,
+  SearchResult,
+  ShellInfo,
+  TsCheckResult,
+  WriteFileResult,
+} from "../types";
+
+export const api = {
+  listDir: (root: string, rel: string) => invoke<DirEntryInfo[]>("list_dir", { root, rel }),
+  readFile: (root: string, rel: string) => invoke<ReadFileResult>("read_file", { root, rel }),
+  writeFile: (root: string, rel: string, content: string) =>
+    invoke<WriteFileResult>("write_file", { root, rel, content }),
+  listFiles: (root: string) => invoke<string[]>("list_files", { root }),
+  searchText: (root: string, query: string, regex: boolean, caseSensitive: boolean) =>
+    invoke<SearchResult>("search_text", { root, query, regex, caseSensitive }),
+  watchProject: (root: string) => invoke<void>("watch_project", { root }),
+  unwatchProject: () => invoke<void>("unwatch_project"),
+
+  scanPackages: (root: string) => invoke<PackageInfo[]>("scan_packages", { root }),
+
+  gitStatus: (root: string) => invoke<GitStatus>("git_status", { root }),
+  gitFetch: (root: string) => invoke<GitOpResult>("git_fetch", { root }),
+  gitPull: (root: string, mode: "merge" | "rebase") => invoke<GitOpResult>("git_pull", { root, mode }),
+  gitCommit: (root: string, message: string, paths: string[] | null, stageAll: boolean) =>
+    invoke<GitOpResult>("git_commit", { root, message, paths, stageAll }),
+  gitPush: (root: string) => invoke<GitOpResult>("git_push", { root }),
+  gitCommitAndPush: (root: string, message: string, paths: string[] | null, stageAll: boolean) =>
+    invoke<GitOpResult>("git_commit_and_push", { root, message, paths, stageAll }),
+  gitResolveTakeRemote: (root: string) => invoke<GitOpResult>("git_resolve_take_remote", { root }),
+  gitResolveTakeLocal: (root: string) => invoke<GitOpResult>("git_resolve_take_local", { root }),
+  gitLog: (
+    root: string,
+    opts: { branch?: string; search?: string; author?: string; skip?: number; limit?: number },
+  ) =>
+    invoke<CommitInfo[]>("git_log", {
+      root,
+      branch: opts.branch || null,
+      search: opts.search || null,
+      author: opts.author || null,
+      skip: opts.skip ?? 0,
+      limit: opts.limit ?? 200,
+    }),
+  gitBranches: (root: string) => invoke<GitBranches>("git_branches", { root }),
+  gitShowCommit: (root: string, hash: string) => invoke<CommitDetail>("git_show_commit", { root, hash }),
+  gitCommitDiff: (root: string, hash: string, path: string, oldPath: string | null) =>
+    invoke<DiffResult>("git_commit_diff", { root, hash, path, oldPath }),
+  gitWorkingDiff: (root: string, path: string, origPath: string | null) =>
+    invoke<DiffResult>("git_working_diff", { root, path, origPath }),
+
+  ptyListShells: () => invoke<ShellInfo[]>("pty_list_shells"),
+  ptyWrite: (id: string, data: string) => invoke<void>("pty_write", { id, data }),
+  ptyResize: (id: string, cols: number, rows: number) => invoke<void>("pty_resize", { id, cols, rows }),
+  ptyKill: (id: string) => invoke<void>("pty_kill", { id }),
+
+  tscCheck: (root: string) => invoke<TsCheckResult>("tsc_check", { root }),
+  tscCancel: () => invoke<void>("tsc_cancel"),
+
+  openInWebstorm: (root: string) =>
+    invoke<{ opened: boolean; method: string | null; message: string }>("open_in_webstorm", { root }),
+
+  ptyCreate: (args: {
+    id: string;
+    cwd: string;
+    cols: number;
+    rows: number;
+    shell: string | null;
+    onEvent: unknown;
+  }) => invoke<PtyInfo>("pty_create", args),
+};

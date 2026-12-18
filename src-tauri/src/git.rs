@@ -1,0 +1,1272 @@
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+use tokio::process::Command;
+
+use crate::util::{decode_output, hide_console_tokio, is_binary, normalize_rel, rel_to_abs};
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct GitFile {
+    pub path: String,
+    pub orig_path: Option<String>,
+    pub index: String,
+    pub worktree: String,
+    pub staged: bool,
+    pub unstaged: bool,
+    pub untracked: bool,
+    pub conflicted: bool,
+    pub status: String,
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct GitStatus {
+    pub is_repo: bool,
+    pub branch: Option<String>,
+    pub upstream: Option<String>,
+    pub ahead: i32,
+    pub behind: i32,
+    pub detached: bool,
+    pub operation: Option<String>,
+    pub has_remote: bool,
+    pub remote_name: Option<String>,
+    pub files: Vec<GitFile>,
+    pub conflicted: Vec<String>,
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct GitOpResult {
+    pub ok: bool,
+    pub output: String,
+    pub conflict: bool,
+    pub non_fast_forward: bool,
+    pub lease_rejected: bool,
+    pub message: Option<String>,
+    pub conflict_files: Vec<String>,
+    pub operation: Option<String>,
+    pub commit_hash: Option<String>,
+    pub stage: Option<String>,
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct CommitInfo {
+    pub hash: String,
+    pub short_hash: String,
+    pub parents: Vec<String>,
+    pub author: String,
+    pub email: String,
+    pub date: String,
+    pub subject: String,
+    pub refs: Vec<String>,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct CommitFile {
+    pub status: String,
+    pub path: String,
+    pub old_path: Option<String>,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct CommitDetail {
+    pub info: CommitInfo,
+    pub body: String,
+    pub files: Vec<CommitFile>,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct BranchInfo {
+    pub name: String,
+    pub current: bool,
+    pub remote: bool,
+    pub upstream: Option<String>,
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct GitBranches {
+    pub current: Option<String>,
+    pub branches: Vec<BranchInfo>,
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct DiffResult {
+    pub path: String,
+    pub old_path: Option<String>,
+    pub original: String,
+    pub modified: String,
+    pub binary: bool,
+    pub old_label: String,
+    pub new_label: String,
+}
+
+struct GitOut {
+    success: bool,
+    stdout: String,
+    stderr: String,
+    stdout_bytes: Vec<u8>,
+}
+
+fn combined(out: &GitOut) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    let so = out.stdout.trim_end();
+    let se = out.stderr.trim_end();
+    if !so.is_empty() {
+        parts.push(so);
+    }
+    if !se.is_empty() {
+        parts.push(se);
+    }
+    parts.join("\n")
+}
+
+fn sv(items: &[&str]) -> Vec<String> {
+    items.iter().map(|s| s.to_string()).collect()
+}
+
+async fn run_git(root: &Path, args: &[String]) -> Result<GitOut, String> {
+    let mut cmd = Command::new("git");
+    cmd.current_dir(root)
+        .args([
+            "-c",
+            "core.quotepath=false",
+            "-c",
+            "i18n.logOutputEncoding=UTF-8",
+            "-c",
+            "core.pager=cat",
+        ])
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_PAGER", "cat")
+        .env("LC_ALL", "C")
+        .stdin(std::process::Stdio::null());
+    hide_console_tokio(&mut cmd);
+    let output = cmd
+        .output()
+        .await
+        .map_err(|e| format!("无法执行 git 命令，请确认已安装 Git 并加入 PATH: {}", e))?;
+    Ok(GitOut {
+        success: output.status.success(),
+        stdout: decode_output(&output.stdout),
+        stderr: decode_output(&output.stderr),
+        stdout_bytes: output.stdout,
+    })
+}
+
+fn short_hash(hash: &str) -> String {
+    hash.chars().take(7).collect()
+}
+
+fn parse_refs(raw: &str) -> Vec<String> {
+    let mut refs = Vec::new();
+    for item in raw.split(", ") {
+        let item = item.trim();
+        if item.is_empty() || item == "HEAD" {
+            continue;
+        }
+        if let Some(rest) = item.strip_prefix("HEAD -> ") {
+            if !refs.iter().any(|r| r == "HEAD") {
+                refs.push("HEAD".to_string());
+            }
+            refs.push(rest.trim().to_string());
+        } else {
+            refs.push(item.to_string());
+        }
+    }
+    refs
+}
+
+fn split_fields<'a>(rest: &'a str, count: usize) -> Option<(Vec<&'a str>, &'a str)> {
+    let mut fields = Vec::with_capacity(count);
+    let mut s = rest;
+    for _ in 0..count {
+        let idx = s.find(' ')?;
+        fields.push(&s[..idx]);
+        s = &s[idx + 1..];
+    }
+    Some((fields, s))
+}
+
+fn make_file(path: String, orig_path: Option<String>, xy: &str, unmerged: bool) -> GitFile {
+    if unmerged {
+        return GitFile {
+            path,
+            orig_path,
+            index: "U".to_string(),
+            worktree: "U".to_string(),
+            staged: false,
+            unstaged: true,
+            untracked: false,
+            conflicted: true,
+            status: "C".to_string(),
+        };
+    }
+    let x = xy.chars().next().unwrap_or('.');
+    let y = xy.chars().nth(1).unwrap_or('.');
+    let staged = x != '.';
+    let unstaged = y != '.';
+    let status = if y != '.' {
+        y.to_string()
+    } else {
+        x.to_string()
+    };
+    GitFile {
+        path,
+        orig_path,
+        index: x.to_string(),
+        worktree: y.to_string(),
+        staged,
+        unstaged,
+        untracked: false,
+        conflicted: false,
+        status,
+    }
+}
+
+fn parse_status_porcelain(stdout: &str) -> GitStatus {
+    let mut st = GitStatus {
+        is_repo: true,
+        ..Default::default()
+    };
+    let mut records = stdout.split('\0');
+    while let Some(rec) = records.next() {
+        if rec.is_empty() {
+            continue;
+        }
+        if let Some(header) = rec.strip_prefix("# ") {
+            if let Some(v) = header.strip_prefix("branch.oid ") {
+                let _ = v;
+            } else if let Some(v) = header.strip_prefix("branch.head ") {
+                if v == "(detached)" {
+                    st.detached = true;
+                    st.branch = None;
+                } else {
+                    st.branch = Some(v.to_string());
+                }
+            } else if let Some(v) = header.strip_prefix("branch.upstream ") {
+                if !v.is_empty() {
+                    st.upstream = Some(v.to_string());
+                }
+            } else if let Some(v) = header.strip_prefix("branch.ab ") {
+                for part in v.split_whitespace() {
+                    if let Some(n) = part.strip_prefix('+') {
+                        st.ahead = n.parse().unwrap_or(0);
+                    } else if let Some(n) = part.strip_prefix('-') {
+                        st.behind = n.parse().unwrap_or(0);
+                    }
+                }
+            }
+            continue;
+        }
+        if let Some(rest) = rec.strip_prefix("1 ") {
+            if let Some((fields, path)) = split_fields(rest, 7) {
+                st.files.push(make_file(path.to_string(), None, fields[0], false));
+            }
+        } else if let Some(rest) = rec.strip_prefix("2 ") {
+            let orig = records.next().unwrap_or("").to_string();
+            if let Some((fields, path)) = split_fields(rest, 8) {
+                st.files.push(make_file(
+                    path.to_string(),
+                    Some(orig),
+                    fields[0],
+                    false,
+                ));
+            }
+        } else if let Some(rest) = rec.strip_prefix("u ") {
+            if let Some((fields, path)) = split_fields(rest, 9) {
+                st.files.push(make_file(path.to_string(), None, fields[0], true));
+            }
+        } else if let Some(path) = rec.strip_prefix("? ") {
+            st.files.push(GitFile {
+                path: path.to_string(),
+                orig_path: None,
+                index: ".".to_string(),
+                worktree: "?".to_string(),
+                staged: false,
+                unstaged: false,
+                untracked: true,
+                conflicted: false,
+                status: "?".to_string(),
+            });
+        }
+    }
+    st
+}
+
+async fn detect_operation(root: &Path) -> Option<String> {
+    let out = run_git(root, &sv(&["rev-parse", "--git-dir"])).await.ok()?;
+    if !out.success {
+        return None;
+    }
+    let raw = out.stdout.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let git_dir = if Path::new(raw).is_absolute() {
+        PathBuf::from(raw)
+    } else {
+        root.join(raw)
+    };
+    if git_dir.join("MERGE_HEAD").exists() {
+        return Some("merge".to_string());
+    }
+    if git_dir.join("rebase-merge").exists() || git_dir.join("rebase-apply").exists() {
+        return Some("rebase".to_string());
+    }
+    if git_dir.join("CHERRY_PICK_HEAD").exists() {
+        return Some("cherry-pick".to_string());
+    }
+    if git_dir.join("REVERT_HEAD").exists() {
+        return Some("revert".to_string());
+    }
+    None
+}
+
+async fn conflict_snapshot(root: &Path) -> (Option<String>, Vec<String>) {
+    let operation = detect_operation(root).await;
+    let mut set: BTreeSet<String> = BTreeSet::new();
+    if let Ok(out) = run_git(
+        root,
+        &sv(&["diff", "--name-only", "--diff-filter=U", "-z"]),
+    )
+    .await
+    {
+        if out.success {
+            for p in out.stdout.split('\0') {
+                if !p.is_empty() {
+                    set.insert(normalize_rel(p));
+                }
+            }
+        }
+    }
+    if let Ok(out) = run_git(root, &sv(&["ls-files", "-u", "-z"])).await {
+        if out.success {
+            for rec in out.stdout.split('\0') {
+                if let Some((_, path)) = rec.split_once('\t') {
+                    if !path.is_empty() {
+                        set.insert(normalize_rel(path));
+                    }
+                }
+            }
+        }
+    }
+    (operation, set.into_iter().collect())
+}
+
+async fn status_details(root: &Path) -> Result<GitStatus, String> {
+    if !root.is_dir() {
+        return Err(format!("项目目录不存在: {}", root.display()));
+    }
+    let out = run_git(
+        root,
+        &sv(&["status", "--porcelain=v2", "--branch", "-z"]),
+    )
+    .await?;
+    if !out.success {
+        let lower = out.stderr.to_ascii_lowercase();
+        if lower.contains("not a git repository") {
+            return Ok(GitStatus::default());
+        }
+        return Err(format!("git status 失败: {}", out.stderr.trim()));
+    }
+    let mut st = parse_status_porcelain(&out.stdout);
+    let (operation, extra_conflicts) = conflict_snapshot(root).await;
+    st.operation = operation;
+    let mut conflicted: BTreeSet<String> = extra_conflicts.into_iter().collect();
+    for f in &st.files {
+        if f.conflicted {
+            conflicted.insert(f.path.clone());
+        }
+    }
+    st.conflicted = conflicted.into_iter().collect();
+
+    if let Ok(rem) = run_git(root, &sv(&["remote"])).await {
+        let remotes: Vec<String> = rem
+            .stdout
+            .lines()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect();
+        st.has_remote = !remotes.is_empty();
+        if let Some(up) = &st.upstream {
+            let remote = up.split('/').next().unwrap_or("").to_string();
+            if remotes.contains(&remote) {
+                st.remote_name = Some(remote);
+            }
+        }
+        if st.remote_name.is_none() {
+            st.remote_name = remotes
+                .iter()
+                .find(|r| r.as_str() == "origin")
+                .cloned()
+                .or_else(|| remotes.first().cloned());
+        }
+    }
+    Ok(st)
+}
+
+#[tauri::command]
+pub async fn git_status(root: String) -> Result<GitStatus, String> {
+    status_details(Path::new(&root)).await
+}
+
+#[tauri::command]
+pub async fn git_fetch(root: String) -> Result<GitOpResult, String> {
+    let path = Path::new(&root);
+    let remotes = run_git(path, &sv(&["remote"])).await?;
+    if remotes.stdout.trim().is_empty() {
+        return Ok(GitOpResult {
+            ok: false,
+            message: Some("当前仓库没有配置远程（remote），无法 Fetch".to_string()),
+            output: combined(&remotes),
+            ..Default::default()
+        });
+    }
+    let out = run_git(path, &sv(&["fetch", "--all", "--prune"])).await?;
+    Ok(GitOpResult {
+        ok: out.success,
+        message: Some(if out.success {
+            "Fetch 完成".to_string()
+        } else {
+            "Fetch 失败，请查看原始输出".to_string()
+        }),
+        output: combined(&out),
+        ..Default::default()
+    })
+}
+
+#[tauri::command]
+pub async fn git_pull(root: String, mode: String) -> Result<GitOpResult, String> {
+    let path = Path::new(&root);
+    let args = if mode == "rebase" {
+        sv(&["pull", "--rebase"])
+    } else {
+        sv(&["pull", "--no-rebase", "--no-edit"])
+    };
+    let out = run_git(path, &args).await?;
+    let (operation, files) = conflict_snapshot(path).await;
+    let conflict = !out.success && (operation.is_some() || !files.is_empty());
+    let message = if out.success {
+        "更新完成".to_string()
+    } else if conflict {
+        "更新产生冲突，请选择处理方式".to_string()
+    } else {
+        "更新失败，请查看原始输出".to_string()
+    };
+    Ok(GitOpResult {
+        ok: out.success,
+        output: combined(&out),
+        conflict,
+        conflict_files: files,
+        operation,
+        message: Some(message),
+        ..Default::default()
+    })
+}
+
+fn literal_pathspec(p: &str) -> String {
+    format!(":(literal){}", normalize_rel(p))
+}
+
+#[tauri::command]
+pub async fn git_commit(
+    root: String,
+    message: String,
+    paths: Option<Vec<String>>,
+    stage_all: bool,
+) -> Result<GitOpResult, String> {
+    let path = Path::new(&root);
+    let message = message.trim().to_string();
+    if message.is_empty() {
+        return Ok(GitOpResult {
+            ok: false,
+            message: Some("请输入 Commit Message".to_string()),
+            ..Default::default()
+        });
+    }
+    let selected: Vec<String> = paths
+        .unwrap_or_default()
+        .into_iter()
+        .map(|p| normalize_rel(&p))
+        .filter(|p| !p.is_empty())
+        .collect();
+    let all = stage_all || selected.is_empty();
+
+    let mut log = String::new();
+    let add_args: Vec<String> = if all {
+        sv(&["add", "-A"])
+    } else {
+        let mut a = sv(&["add", "-A", "--"]);
+        a.extend(selected.iter().map(|p| literal_pathspec(p)));
+        a
+    };
+    let add_out = run_git(path, &add_args).await?;
+    log.push_str(&format!("$ git {}\n{}\n", add_args.join(" "), combined(&add_out)));
+    if !add_out.success {
+        return Ok(GitOpResult {
+            ok: false,
+            output: log,
+            message: Some("暂存文件失败，请查看原始输出".to_string()),
+            stage: Some("add".to_string()),
+            ..Default::default()
+        });
+    }
+
+    let commit_args: Vec<String> = if all {
+        vec!["commit".to_string(), "-m".to_string(), message.clone()]
+    } else {
+        let mut c = vec!["commit".to_string(), "-m".to_string(), message.clone(), "--".to_string()];
+        c.extend(selected.iter().map(|p| literal_pathspec(p)));
+        c
+    };
+    let commit_out = run_git(path, &commit_args).await?;
+    log.push_str(&format!(
+        "$ git {}\n{}\n",
+        commit_args.join(" "),
+        combined(&commit_out)
+    ));
+    if !commit_out.success {
+        return Ok(GitOpResult {
+            ok: false,
+            output: log,
+            message: Some("提交失败，请查看原始输出".to_string()),
+            stage: Some("commit".to_string()),
+            ..Default::default()
+        });
+    }
+    let hash = run_git(path, &sv(&["rev-parse", "--short", "HEAD"]))
+        .await
+        .ok()
+        .filter(|o| o.success)
+        .map(|o| o.stdout.trim().to_string());
+    Ok(GitOpResult {
+        ok: true,
+        output: log,
+        message: Some(format!(
+            "提交成功{}",
+            hash.as_ref().map(|h| format!("（{}）", h)).unwrap_or_default()
+        )),
+        commit_hash: hash,
+        stage: Some("commit".to_string()),
+        ..Default::default()
+    })
+}
+
+fn looks_like_non_fast_forward(lower: &str) -> bool {
+    lower.contains("[rejected]")
+        || lower.contains("non-fast-forward")
+        || lower.contains("fetch first")
+        || lower.contains("failed to push some refs")
+}
+
+async fn push_impl(path: &Path) -> Result<GitOpResult, String> {
+    let branch_out = run_git(path, &sv(&["rev-parse", "--abbrev-ref", "HEAD"])).await?;
+    let branch = branch_out.stdout.trim().to_string();
+    if !branch_out.success || branch.is_empty() || branch == "HEAD" {
+        return Ok(GitOpResult {
+            ok: false,
+            message: Some("当前处于分离头指针状态或尚无提交，无法 Push".to_string()),
+            output: combined(&branch_out),
+            ..Default::default()
+        });
+    }
+    let up_out = run_git(
+        path,
+        &sv(&["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]),
+    )
+    .await?;
+    let args: Vec<String> = if up_out.success && !up_out.stdout.trim().is_empty() {
+        sv(&["push"])
+    } else {
+        let remotes_out = run_git(path, &sv(&["remote"])).await?;
+        let remotes: Vec<String> = remotes_out
+            .stdout
+            .lines()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect();
+        if !remotes.iter().any(|r| r == "origin") {
+            return Ok(GitOpResult {
+                ok: false,
+                message: Some("当前分支未设置上游分支，且仓库没有名为 origin 的远程".to_string()),
+                output: combined(&remotes_out),
+                ..Default::default()
+            });
+        }
+        vec![
+            "push".to_string(),
+            "-u".to_string(),
+            "origin".to_string(),
+            branch.clone(),
+        ]
+    };
+    let out = run_git(path, &args).await?;
+    let lower = combined(&out).to_ascii_lowercase();
+    let non_ff = !out.success && looks_like_non_fast_forward(&lower);
+    let message = if out.success {
+        "推送成功".to_string()
+    } else if non_ff {
+        "远端存在本地没有的新提交，推送被拒绝。".to_string()
+    } else {
+        "推送失败，请查看原始输出".to_string()
+    };
+    Ok(GitOpResult {
+        ok: out.success,
+        output: combined(&out),
+        conflict: non_ff,
+        non_fast_forward: non_ff,
+        message: Some(message),
+        ..Default::default()
+    })
+}
+
+#[tauri::command]
+pub async fn git_push(root: String) -> Result<GitOpResult, String> {
+    push_impl(Path::new(&root)).await
+}
+
+#[tauri::command]
+pub async fn git_commit_and_push(
+    root: String,
+    message: String,
+    paths: Option<Vec<String>>,
+    stage_all: bool,
+) -> Result<GitOpResult, String> {
+    let commit = git_commit(root.clone(), message, paths, stage_all).await?;
+    if !commit.ok {
+        return Ok(commit);
+    }
+    let path = Path::new(&root);
+    let mut push = push_impl(path).await?;
+    let mut output = commit.output;
+    if !output.ends_with('\n') {
+        output.push('\n');
+    }
+    output.push_str(&push.output);
+    push.output = output;
+    if push.ok {
+        push.message = Some(format!(
+            "提交并推送成功{}",
+            commit
+                .commit_hash
+                .as_ref()
+                .map(|h| format!("（{}）", h))
+                .unwrap_or_default()
+        ));
+    }
+    push.commit_hash = commit.commit_hash;
+    Ok(push)
+}
+
+async fn abort_operation(path: &Path, log: &mut String) -> Result<bool, String> {
+    let Some(op) = detect_operation(path).await else {
+        return Ok(true);
+    };
+    let abort_args: Vec<String> = match op.as_str() {
+        "merge" => sv(&["merge", "--abort"]),
+        "rebase" => sv(&["rebase", "--abort"]),
+        "cherry-pick" => sv(&["cherry-pick", "--abort"]),
+        "revert" => sv(&["revert", "--abort"]),
+        _ => return Ok(true),
+    };
+    let out = run_git(path, &abort_args).await?;
+    log.push_str(&format!("$ git {}\n{}\n", abort_args.join(" "), combined(&out)));
+    Ok(out.success)
+}
+
+#[tauri::command]
+pub async fn git_resolve_take_remote(root: String) -> Result<GitOpResult, String> {
+    let path = Path::new(&root);
+    let mut log = String::new();
+
+    if !abort_operation(path, &mut log).await? {
+        return Ok(GitOpResult {
+            ok: false,
+            output: log,
+            message: Some("中止当前合并/变基状态失败，未执行任何重置".to_string()),
+            ..Default::default()
+        });
+    }
+
+    let up_out = run_git(
+        path,
+        &sv(&["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]),
+    )
+    .await?;
+    let upstream = if up_out.success {
+        let s = up_out.stdout.trim().to_string();
+        if s.is_empty() { None } else { Some(s) }
+    } else {
+        None
+    };
+
+    let branch_out = run_git(path, &sv(&["rev-parse", "--abbrev-ref", "HEAD"])).await?;
+    let branch = branch_out.stdout.trim().to_string();
+    if !branch_out.success || branch.is_empty() || branch == "HEAD" {
+        return Ok(GitOpResult {
+            ok: false,
+            output: combine_log(&log, &up_out),
+            message: Some("无法确定当前分支，未执行操作".to_string()),
+            ..Default::default()
+        });
+    }
+
+    let (fetch_args, target, had_upstream) = if let Some(up) = &upstream {
+        let remote = up.split('/').next().unwrap_or("origin").to_string();
+        (vec!["fetch".to_string(), remote, "--prune".to_string()], up.clone(), true)
+    } else {
+        let remotes_out = run_git(path, &sv(&["remote"])).await?;
+        let remotes: Vec<String> = remotes_out
+            .stdout
+            .lines()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect();
+        if remotes.is_empty() {
+            return Ok(GitOpResult {
+                ok: false,
+                output: log,
+                message: Some("当前仓库没有配置远程，无法用远端覆盖本地".to_string()),
+                ..Default::default()
+            });
+        }
+        let remote = remotes
+            .iter()
+            .find(|r| r.as_str() == "origin")
+            .cloned()
+            .unwrap_or_else(|| remotes[0].clone());
+        let t = format!("{}/{}", remote, branch);
+        (vec!["fetch".to_string(), remote, "--prune".to_string()], t, false)
+    };
+
+    let fetch_out = run_git(path, &fetch_args).await?;
+    log.push_str(&format!(
+        "$ git {}\n{}\n",
+        fetch_args.join(" "),
+        combined(&fetch_out)
+    ));
+    if !fetch_out.success {
+        return Ok(GitOpResult {
+            ok: false,
+            output: log,
+            message: Some("Fetch 失败，未执行重置，本地仓库保持原样".to_string()),
+            ..Default::default()
+        });
+    }
+
+    if !had_upstream {
+        let verify = run_git(
+            path,
+            &sv(&["rev-parse", "--verify", &format!("refs/remotes/{}", target)]),
+        )
+        .await?;
+        if !verify.success {
+            return Ok(GitOpResult {
+                ok: false,
+                output: combine_log(&log, &verify),
+                message: Some(format!(
+                    "当前分支 {} 没有配置上游分支，且远端不存在 {}/{}，无法用远端覆盖本地",
+                    branch, target, branch
+                )),
+                ..Default::default()
+            });
+        }
+    }
+
+    let reset_args = vec!["reset".to_string(), "--hard".to_string(), target.clone()];
+    let reset_out = run_git(path, &reset_args).await?;
+    log.push_str(&format!(
+        "$ git {}\n{}\n",
+        reset_args.join(" "),
+        combined(&reset_out)
+    ));
+    if !reset_out.success {
+        return Ok(GitOpResult {
+            ok: false,
+            output: log,
+            message: Some("重置本地分支失败，请查看原始输出".to_string()),
+            ..Default::default()
+        });
+    }
+
+    if !had_upstream {
+        let set_args = vec![
+            "branch".to_string(),
+            format!("--set-upstream-to={}", target),
+            branch.clone(),
+        ];
+        if let Ok(set_out) = run_git(path, &set_args).await {
+            log.push_str(&format!(
+                "$ git {}\n{}\n",
+                set_args.join(" "),
+                combined(&set_out)
+            ));
+        }
+    }
+
+    Ok(GitOpResult {
+        ok: true,
+        output: log,
+        message: Some(format!("已中止进行中的操作（如有），并将 {} 重置为 {} 的版本", branch, target)),
+        ..Default::default()
+    })
+}
+
+fn combine_log(log: &str, out: &GitOut) -> String {
+    let mut s = log.to_string();
+    let c = combined(out);
+    if !c.is_empty() {
+        s.push_str(&c);
+        s.push('\n');
+    }
+    s
+}
+
+#[tauri::command]
+pub async fn git_resolve_take_local(root: String) -> Result<GitOpResult, String> {
+    let path = Path::new(&root);
+    let mut log = String::new();
+
+    if !abort_operation(path, &mut log).await? {
+        return Ok(GitOpResult {
+            ok: false,
+            output: log,
+            message: Some("中止当前合并/变基状态失败，未执行强制推送".to_string()),
+            ..Default::default()
+        });
+    }
+
+    let branch_out = run_git(path, &sv(&["rev-parse", "--abbrev-ref", "HEAD"])).await?;
+    let branch = branch_out.stdout.trim().to_string();
+    if !branch_out.success || branch.is_empty() || branch == "HEAD" {
+        return Ok(GitOpResult {
+            ok: false,
+            output: combine_log(&log, &branch_out),
+            message: Some("当前处于分离头指针状态或尚无提交，无法用本地覆盖远端".to_string()),
+            ..Default::default()
+        });
+    }
+    let up_out = run_git(
+        path,
+        &sv(&["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]),
+    )
+    .await?;
+    let has_upstream = up_out.success && !up_out.stdout.trim().is_empty();
+
+    let args: Vec<String> = if has_upstream {
+        sv(&["push", "--force-with-lease"])
+    } else {
+        sv(&["push", "--force-with-lease", "-u", "origin", &branch])
+    };
+    let out = run_git(path, &args).await?;
+    let lower = combined(&out).to_ascii_lowercase();
+    let failed = !out.success;
+    let lease_rejected = failed
+        && (lower.contains("stale info")
+            || lower.contains("[rejected]")
+            || lower.contains("non-fast-forward")
+            || lower.contains("fetch first"));
+    let message = if out.success {
+        format!("已使用本地分支 {} 的提交强制覆盖远端分支", branch)
+    } else if lease_rejected {
+        "远端分支可能已有新提交，--force-with-lease 被拒绝。请先 Fetch 核对差异，再决定是否重新确认覆盖。".to_string()
+    } else {
+        "强制推送失败，请查看原始输出".to_string()
+    };
+    Ok(GitOpResult {
+        ok: out.success,
+        output: combine_log(&log, &out),
+        lease_rejected,
+        message: Some(message),
+        ..Default::default()
+    })
+}
+
+fn validate_hash(hash: &str) -> Result<String, String> {
+    let h = hash.trim();
+    if h.is_empty() || !h.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(format!("无效的提交哈希: {}", hash));
+    }
+    Ok(h.to_string())
+}
+
+#[tauri::command]
+pub async fn git_log(
+    root: String,
+    branch: Option<String>,
+    search: Option<String>,
+    author: Option<String>,
+    skip: Option<u32>,
+    limit: Option<u32>,
+) -> Result<Vec<CommitInfo>, String> {
+    let path = Path::new(&root);
+    let limit = limit.unwrap_or(200).clamp(1, 1000);
+    let skip = skip.unwrap_or(0);
+    let mut args: Vec<String> = vec![
+        "log".to_string(),
+        "--date=iso-strict".to_string(),
+        "--encoding=UTF-8".to_string(),
+        "--no-color".to_string(),
+        "--pretty=format:%H%x1f%h%x1f%P%x1f%an%x1f%ae%x1f%ad%x1f%s%x1f%D%x1e".to_string(),
+        format!("--max-count={}", limit),
+        format!("--skip={}", skip),
+    ];
+    let search = search.unwrap_or_default().trim().to_string();
+    let author = author.unwrap_or_default().trim().to_string();
+    if !search.is_empty() || !author.is_empty() {
+        args.push("--regexp-ignore-case".to_string());
+    }
+    if !search.is_empty() {
+        args.push("--fixed-strings".to_string());
+        args.push(format!("--grep={}", search));
+    }
+    if !author.is_empty() {
+        args.push(format!("--author={}", author));
+    }
+    let branch = branch.unwrap_or_default().trim().to_string();
+    args.push(if branch.is_empty() { "HEAD".to_string() } else { branch });
+
+    let out = run_git(path, &args).await?;
+    if !out.success {
+        return Err(format!("git log 失败: {}", out.stderr.trim()));
+    }
+    let mut commits = Vec::new();
+    for raw in out.stdout.split('\x1e') {
+        let rec = raw.trim_start_matches(['\n', '\r']);
+        if rec.trim().is_empty() {
+            continue;
+        }
+        let parts: Vec<&str> = rec.split('\x1f').collect();
+        if parts.len() < 8 {
+            continue;
+        }
+        commits.push(CommitInfo {
+            hash: parts[0].trim().to_string(),
+            short_hash: parts[1].trim().to_string(),
+            parents: parts[2]
+                .split_whitespace()
+                .map(|s| s.to_string())
+                .collect(),
+            author: parts[3].to_string(),
+            email: parts[4].to_string(),
+            date: parts[5].trim().to_string(),
+            subject: parts[6].to_string(),
+            refs: parse_refs(parts[7]),
+        });
+    }
+    Ok(commits)
+}
+
+#[tauri::command]
+pub async fn git_branches(root: String) -> Result<GitBranches, String> {
+    let path = Path::new(&root);
+    let mut result = GitBranches::default();
+
+    let locals_out = run_git(
+        path,
+        &sv(&[
+            "for-each-ref",
+            "--sort=-committerdate",
+            "--format=%(refname:short)%1f%(upstream:short)%1f%(HEAD)",
+            "refs/heads",
+        ]),
+    )
+    .await?;
+    if locals_out.success {
+        for line in locals_out.stdout.lines() {
+            let parts: Vec<&str> = line.split('\x1f').collect();
+            if parts.len() < 3 || parts[0].trim().is_empty() {
+                continue;
+            }
+            let current = parts[2].trim() == "*";
+            if current {
+                result.current = Some(parts[0].trim().to_string());
+            }
+            result.branches.push(BranchInfo {
+                name: parts[0].trim().to_string(),
+                current,
+                remote: false,
+                upstream: if parts[1].trim().is_empty() {
+                    None
+                } else {
+                    Some(parts[1].trim().to_string())
+                },
+            });
+        }
+    }
+    if result.current.is_none() {
+        if let Ok(out) = run_git(path, &sv(&["symbolic-ref", "--short", "HEAD"])).await {
+            if out.success && !out.stdout.trim().is_empty() {
+                let name = out.stdout.trim().to_string();
+                result.current = Some(name.clone());
+                result.branches.insert(
+                    0,
+                    BranchInfo {
+                        name,
+                        current: true,
+                        remote: false,
+                        upstream: None,
+                    },
+                );
+            }
+        }
+    }
+    let remotes_out = run_git(
+        path,
+        &sv(&[
+            "for-each-ref",
+            "--sort=refname",
+            "--format=%(refname:short)",
+            "refs/remotes",
+        ]),
+    )
+    .await?;
+    if remotes_out.success {
+        for line in remotes_out.stdout.lines() {
+            let name = line.trim();
+            if name.is_empty() || name.ends_with("/HEAD") {
+                continue;
+            }
+            result.branches.push(BranchInfo {
+                name: name.to_string(),
+                current: false,
+                remote: true,
+                upstream: None,
+            });
+        }
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn git_show_commit(root: String, hash: String) -> Result<CommitDetail, String> {
+    let path = Path::new(&root);
+    let hash = validate_hash(&hash)?;
+    let format = "--pretty=format:%H%x1f%an%x1f%ae%x1f%ad%x1f%cn%x1f%ce%x1f%cd%x1f%P%x1f%D%x1f%B";
+    let out = run_git(
+        path,
+        &sv(&["show", "-s", "--date=iso-strict", "--encoding=UTF-8", format, &hash]),
+    )
+    .await?;
+    if !out.success {
+        return Err(format!("读取提交详情失败: {}", out.stderr.trim()));
+    }
+    let parts: Vec<&str> = out.stdout.splitn(10, '\x1f').collect();
+    if parts.len() < 10 {
+        return Err("提交详情格式异常".to_string());
+    }
+    let body = parts[9].trim_end().to_string();
+    let subject = body.lines().next().unwrap_or("").trim().to_string();
+    let info = CommitInfo {
+        hash: parts[0].trim().to_string(),
+        short_hash: short_hash(parts[0].trim()),
+        parents: parts[7].split_whitespace().map(|s| s.to_string()).collect(),
+        author: parts[1].to_string(),
+        email: parts[2].to_string(),
+        date: parts[3].trim().to_string(),
+        subject,
+        refs: parse_refs(parts[8]),
+    };
+
+    let diff_out = run_git(
+        path,
+        &sv(&[
+            "diff-tree",
+            "--root",
+            "--no-commit-id",
+            "--name-status",
+            "-r",
+            "-M",
+            "-z",
+            &hash,
+        ]),
+    )
+    .await?;
+    if !diff_out.success {
+        return Err(format!("读取提交改动文件失败: {}", diff_out.stderr.trim()));
+    }
+    let tokens: Vec<&str> = diff_out.stdout.split('\0').collect();
+    let mut files: Vec<CommitFile> = Vec::new();
+    let mut i = 0usize;
+    while i < tokens.len() {
+        let token = tokens[i];
+        if token.is_empty() {
+            i += 1;
+            continue;
+        }
+        let status = token.chars().next().unwrap_or('M').to_string();
+        if status == "R" || status == "C" {
+            if i + 2 >= tokens.len() {
+                break;
+            }
+            let old = tokens[i + 1].to_string();
+            let new = tokens[i + 2].to_string();
+            files.push(CommitFile {
+                status,
+                path: new,
+                old_path: Some(old),
+            });
+            i += 3;
+        } else {
+            if i + 1 >= tokens.len() {
+                break;
+            }
+            let file = tokens[i + 1].to_string();
+            files.push(CommitFile {
+                status: if status == "T" { "M".to_string() } else { status },
+                path: file,
+                old_path: None,
+            });
+            i += 2;
+        }
+    }
+    Ok(CommitDetail { info, body, files })
+}
+
+async fn show_blob(root: &Path, rev: &str, rel: &str) -> Result<Option<Vec<u8>>, String> {
+    let spec = format!("{}:{}", rev, normalize_rel(rel));
+    let out = run_git(root, &[ "show".to_string(), spec ]).await?;
+    if out.success {
+        Ok(Some(out.stdout_bytes))
+    } else {
+        Ok(None)
+    }
+}
+
+fn diff_from_bytes(
+    path: String,
+    old_path: Option<String>,
+    old_label: String,
+    new_label: String,
+    old_bytes: Option<Vec<u8>>,
+    new_bytes: Option<Vec<u8>>,
+) -> DiffResult {
+    let old_b = old_bytes.unwrap_or_default();
+    let new_b = new_bytes.unwrap_or_default();
+    let binary = is_binary(&old_b) || is_binary(&new_b);
+    DiffResult {
+        path,
+        old_path,
+        original: if binary {
+            String::new()
+        } else {
+            String::from_utf8_lossy(&old_b).replace("\r\n", "\n")
+        },
+        modified: if binary {
+            String::new()
+        } else {
+            String::from_utf8_lossy(&new_b).replace("\r\n", "\n")
+        },
+        binary,
+        old_label,
+        new_label,
+    }
+}
+
+#[tauri::command]
+pub async fn git_commit_diff(
+    root: String,
+    hash: String,
+    path: String,
+    old_path: Option<String>,
+) -> Result<DiffResult, String> {
+    let root_path = Path::new(&root);
+    let hash = validate_hash(&hash)?;
+    let new_path = normalize_rel(&path);
+    let old_rel = old_path.map(|p| normalize_rel(&p)).unwrap_or_else(|| new_path.clone());
+    let parents_out = run_git(root_path, &sv(&["rev-list", "--parents", "-n", "1", &hash])).await?;
+    let parent = if parents_out.success {
+        parents_out
+            .stdout
+            .split_whitespace()
+            .nth(1)
+            .map(|s| s.to_string())
+    } else {
+        None
+    };
+    let old_bytes = match &parent {
+        Some(p) => show_blob(root_path, p, &old_rel).await?,
+        None => None,
+    };
+    let new_bytes = show_blob(root_path, &hash, &new_path).await?;
+    let old_label = match &parent {
+        Some(p) => format!("{}:{}", short_hash(p), old_rel),
+        None => format!("（空）:{}", old_rel),
+    };
+    let new_label = format!("{}:{}", short_hash(&hash), new_path);
+    Ok(diff_from_bytes(
+        new_path.clone(),
+        Some(old_rel),
+        old_label,
+        new_label,
+        old_bytes,
+        new_bytes,
+    ))
+}
+
+#[tauri::command]
+pub async fn git_working_diff(
+    root: String,
+    path: String,
+    orig_path: Option<String>,
+) -> Result<DiffResult, String> {
+    let root_path = Path::new(&root);
+    let new_rel = normalize_rel(&path);
+    let old_rel = orig_path
+        .as_ref()
+        .map(|p| normalize_rel(p))
+        .unwrap_or_else(|| new_rel.clone());
+    let head = run_git(root_path, &sv(&["rev-parse", "--verify", "HEAD"])).await?;
+    let has_head = head.success;
+    let old_bytes = if has_head {
+        show_blob(root_path, "HEAD", &old_rel).await?
+    } else {
+        None
+    };
+    let abs = rel_to_abs(&root, &new_rel);
+    let new_bytes = fs::read(&abs).ok();
+    let old_label = if has_head {
+        format!("HEAD:{}", old_rel)
+    } else {
+        format!("（空）:{}", old_rel)
+    };
+    Ok(diff_from_bytes(
+        new_rel.clone(),
+        orig_path.map(|p| normalize_rel(&p)),
+        old_label,
+        format!("工作区:{}", new_rel),
+        old_bytes,
+        new_bytes,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_porcelain_v2() {
+        let sample = "# branch.oid 1234567890abcdef\0# branch.head feature/x\0# branch.upstream origin/feature/x\0# branch.ab +2 -1\0\
+1 M. N... 100644 100644 100644 abc abc src/a b.ts\0\
+1 .M N... 100644 100644 100644 abc abc C:\\proj\\中文.ts\0\
+2 R. N... 100644 100644 100644 abc abc R100 new name.ts\0old name.ts\0\
+u UU N... 100644 100644 100644 100644 aaa bbb ccc conflict file.ts\0\
+? untracked.txt\0";
+        let st = parse_status_porcelain(sample);
+        assert_eq!(st.branch.as_deref(), Some("feature/x"));
+        assert_eq!(st.upstream.as_deref(), Some("origin/feature/x"));
+        assert_eq!(st.ahead, 2);
+        assert_eq!(st.behind, 1);
+        assert_eq!(st.files.len(), 5);
+        assert_eq!(st.files[0].path, "src/a b.ts");
+        assert_eq!(st.files[0].status, "M");
+        assert!(st.files[0].staged && !st.files[0].unstaged);
+        assert_eq!(st.files[1].path, "C:\\proj\\中文.ts");
+        assert!(st.files[1].unstaged);
+        assert_eq!(st.files[2].orig_path.as_deref(), Some("old name.ts"));
+        assert_eq!(st.files[2].status, "R");
+        assert!(st.files[3].conflicted);
+        assert_eq!(st.files[3].status, "C");
+        assert!(st.files[4].untracked);
+    }
+}

@@ -1,0 +1,76 @@
+mod fs_ops;
+mod git;
+mod pty;
+mod scripts;
+mod search;
+mod state;
+mod tsc;
+mod util;
+mod watcher;
+mod webstorm;
+
+use std::collections::HashMap;
+use std::sync::atomic::AtomicU64;
+use std::sync::{Arc, Mutex};
+
+use state::AppState;
+use tauri::Manager;
+use tsc::TscState;
+
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(AppState {
+            pty: Mutex::new(HashMap::new()),
+            watcher: Mutex::new(None),
+            tsc: TscState {
+                pid: Mutex::new(None),
+                seq: Arc::new(AtomicU64::new(0)),
+                spawn_lock: Mutex::new(()),
+            },
+        })
+        .invoke_handler(tauri::generate_handler![
+            fs_ops::list_dir,
+            fs_ops::read_file,
+            fs_ops::write_file,
+            fs_ops::list_files,
+            search::search_text,
+            watcher::watch_project,
+            watcher::unwatch_project,
+            scripts::scan_packages,
+            git::git_status,
+            git::git_fetch,
+            git::git_pull,
+            git::git_commit,
+            git::git_push,
+            git::git_commit_and_push,
+            git::git_resolve_take_remote,
+            git::git_resolve_take_local,
+            git::git_log,
+            git::git_branches,
+            git::git_show_commit,
+            git::git_commit_diff,
+            git::git_working_diff,
+            pty::pty_list_shells,
+            pty::pty_create,
+            pty::pty_write,
+            pty::pty_resize,
+            pty::pty_kill,
+            tsc::tsc_check,
+            tsc::tsc_cancel,
+            webstorm::open_in_webstorm,
+        ])
+        .build(tauri::generate_context!())
+        .expect("failed to build Balsa")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                let state = app.state::<AppState>();
+                if let Ok(mut guard) = state.tsc.pid.lock() {
+                    if let Some(pid) = guard.take() {
+                        tsc::kill_pid_tree(pid);
+                    }
+                }
+                pty::kill_all(&state);
+            }
+        });
+}

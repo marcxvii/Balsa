@@ -1,0 +1,273 @@
+import { useEffect, useRef } from "react";
+import { EditorView } from "@codemirror/view";
+import { Loader2, Pencil, Save, TriangleAlert } from "lucide-react";
+import {
+  buildScriptGutter,
+  createFileState,
+  diagnosticsTransaction,
+  getCachedEditorState,
+  readOnlyCompartment,
+  readOnlyExtension,
+  scriptGutterCompartment,
+  setCachedEditorState,
+  type EditorCallbacks,
+} from "../lib/cm";
+import {
+  acceptExternalVersion,
+  basename,
+  dismissExternalChange,
+  normalizePath,
+  reloadTabFromDisk,
+  saveTab,
+  toggleEditMode,
+} from "../lib/fileActions";
+import { getState, useApp, type EditorTab } from "../lib/store";
+import { terminalManager } from "../lib/terminals";
+import type { PackageInfo } from "../types";
+
+function jumpTo(view: EditorView, lineNo: number, column: number | null) {
+  const line = Math.min(view.state.doc.lines, Math.max(1, lineNo));
+  const info = view.state.doc.line(line);
+  const col = Math.min(info.length, Math.max(0, (column ?? 1) - 1));
+  const pos = info.from + col;
+  view.dispatch({
+    selection: { anchor: pos },
+    effects: EditorView.scrollIntoView(pos, { y: "center" }),
+  });
+  view.focus();
+}
+
+export function FileEditor({ tab }: { tab: EditorTab }) {
+  const hostRef = useRef<HTMLDivElement>(null);
+  const viewRef = useRef<EditorView | null>(null);
+  const revRef = useRef(tab.rev);
+  const suppressRef = useRef(false);
+
+  const tsResult = useApp((s) => s.tsResult);
+  const packages = useApp((s) => s.packages);
+  const tabId = tab.id;
+  const path = tab.path;
+
+  // Mount / unmount the CodeMirror view (once content is loaded).
+  useEffect(() => {
+    if (tab.loading || tab.error) return;
+    const host = hostRef.current;
+    if (!host || viewRef.current) return;
+    const cur = getState().tabs.find((t) => t.id === tabId);
+    if (!cur || cur.loading || cur.error) return;
+
+    revRef.current = cur.rev;
+    const callbacks: EditorCallbacks = {
+      onDocChange: (doc) => {
+        if (suppressRef.current) return;
+        getState().patchTab(tabId, { content: doc });
+      },
+      onCursor: (line, column) => {
+        getState().patch({ cursor: { line, column } });
+      },
+      onUpdate: (state) => {
+        setCachedEditorState(tabId, state, revRef.current);
+      },
+    };
+    const cached = getCachedEditorState(tabId, cur.rev);
+    const state =
+      cached ??
+      createFileState({
+        doc: cur.content,
+        path: cur.path,
+        editMode: cur.editMode,
+        callbacks,
+      });
+    const view = new EditorView({ state, parent: host });
+    viewRef.current = view;
+    view.focus();
+
+    return () => {
+      setCachedEditorState(tabId, view.state, revRef.current);
+      view.destroy();
+      viewRef.current = null;
+    };
+    // Only recreate the view when loading/error state flips for this tab.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tabId, tab.loading, tab.error]);
+
+  // Apply content revisions coming from outside the editor (reload / discard).
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    const cur = getState().tabs.find((t) => t.id === tabId);
+    if (!cur) return;
+    if (revRef.current === cur.rev) return;
+    revRef.current = cur.rev;
+    if (view.state.doc.toString() !== cur.content) {
+      suppressRef.current = true;
+      try {
+        view.dispatch({
+          changes: { from: 0, to: view.state.doc.length, insert: cur.content },
+        });
+      } finally {
+        suppressRef.current = false;
+      }
+    }
+    setCachedEditorState(tabId, view.state, cur.rev);
+  }, [tab.rev, tabId]);
+
+  // Read-only / editable compartment.
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    view.dispatch({
+      effects: readOnlyCompartment.reconfigure(readOnlyExtension(tab.editMode)),
+    });
+  }, [tab.editMode]);
+
+  // TypeScript diagnostics for this file.
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    const normPath = normalizePath(path);
+    const diags = (tsResult?.diagnostics ?? []).filter((d) => normalizePath(d.file) === normPath);
+    view.dispatch(diagnosticsTransaction(view.state, diags));
+  }, [tsResult, path, tab.rev, tab.loading]);
+
+  // Script run gutter for package.json.
+  const pkg = (() => {
+    if (basename(path).toLowerCase() !== "package.json") return undefined;
+    const norm = normalizePath(path);
+    return packages.find(
+      (p: PackageInfo) =>
+        normalizePath(p.dir ? `${p.dir}/package.json` : "package.json") === norm,
+    );
+  })();
+  const pkgRef = useRef<PackageInfo | undefined>(pkg);
+  pkgRef.current = pkg;
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    const current = pkgRef.current;
+    if (basename(path).toLowerCase() !== "package.json" || !current) {
+      view.dispatch({ effects: scriptGutterCompartment.reconfigure([]) });
+      return;
+    }
+    const ext = buildScriptGutter(current.scripts, (name) => {
+      const p = pkgRef.current;
+      if (p) void terminalManager.runScriptFromPackage(p, name);
+    });
+    view.dispatch({ effects: scriptGutterCompartment.reconfigure(ext) });
+  }, [pkg, path, tab.loading]);
+
+  // Jump to a requested line/column.
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view || tab.loading || tab.jumpLine == null) return;
+    jumpTo(view, tab.jumpLine, tab.jumpColumn);
+    getState().patchTab(tabId, { jumpLine: null, jumpColumn: null });
+  }, [tab.jumpSeq, tab.jumpLine, tab.jumpColumn, tab.loading, tabId]);
+
+  const dirty = !tab.loading && !tab.error && tab.content !== tab.savedContent;
+
+  const exitEditMode = async () => {
+    const cur = getState().tabs.find((t) => t.id === tabId);
+    if (!cur) return;
+    if (cur.content !== cur.savedContent) {
+      const ok = await getState().confirmAction({
+        title: "退出编辑模式？",
+        message: "当前有未保存的修改，退出编辑模式将丢弃这些修改。",
+        confirmLabel: "丢弃并退出",
+        danger: true,
+      });
+      if (!ok) return;
+      getState().patchTab(tabId, {
+        editMode: false,
+        content: cur.savedContent,
+        rev: cur.rev + 1,
+        externalChange: false,
+        externalContent: null,
+      });
+    } else {
+      getState().patchTab(tabId, { editMode: false });
+    }
+  };
+
+  return (
+    <div className="flex h-full min-h-0 flex-col bg-editor">
+      {tab.externalChange && (
+        <div className="flex shrink-0 items-center gap-2 border-b border-warn/40 bg-warn-bg px-3 py-1.5 text-[12px] text-warn select-none">
+          <TriangleAlert size={14} className="shrink-0" />
+          <span className="min-w-0 flex-1 truncate">该文件已在磁盘上被修改，而当前标签有未保存的编辑。</span>
+          <button
+            className="btn btn-xs"
+            onClick={() => acceptExternalVersion(tabId)}
+            title="用磁盘上的新内容覆盖当前编辑器内容"
+          >
+            载入磁盘版本
+          </button>
+          <button
+            className="btn btn-xs btn-ghost"
+            onClick={() => void reloadTabFromDisk(tabId, true)}
+            title="重新读取磁盘内容"
+          >
+            重新加载
+          </button>
+          <button className="btn btn-xs btn-ghost" onClick={() => dismissExternalChange(tabId)}>
+            保留我的编辑
+          </button>
+        </div>
+      )}
+      {tab.error && (
+        <div className="shrink-0 whitespace-pre-wrap border-b border-danger/40 bg-danger-bg px-3 py-2 text-[12px] text-danger selectable">
+          无法打开文件：
+          {tab.error}
+        </div>
+      )}
+      <div className="relative min-h-0 flex-1 overflow-hidden">
+        <div ref={hostRef} className="absolute inset-0 overflow-hidden" />
+        {tab.loading && (
+          <div className="absolute inset-0 flex items-center justify-center gap-2 bg-editor text-[12.5px] text-muted">
+            <Loader2 size={14} className="spin" />
+            正在读取文件…
+          </div>
+        )}
+      </div>
+      <div className="flex h-7 shrink-0 items-center gap-2 border-t border-border bg-panel px-2.5 text-[11.5px] text-muted select-none">
+        <span className="min-w-0 truncate font-mono" title={tab.path}>
+          {tab.path}
+        </span>
+        {tab.editMode ? (
+          <span className="badge badge-warn shrink-0">编辑模式</span>
+        ) : (
+          <span className="badge badge-muted shrink-0">只读</span>
+        )}
+        {dirty && <span className="shrink-0 text-warn">● 未保存</span>}
+        <span className="ml-auto flex shrink-0 items-center gap-1.5">
+          {!tab.editMode ? (
+            <button
+              className="btn btn-xs"
+              onClick={() => toggleEditMode(tabId)}
+              disabled={tab.loading || !!tab.error}
+              title="切换到编辑模式"
+            >
+              <Pencil size={11} />
+              编辑
+            </button>
+          ) : (
+            <>
+              <button className="btn btn-xs" onClick={() => void exitEditMode()} title="退出编辑模式">
+                退出编辑
+              </button>
+              <button
+                className="btn btn-xs btn-primary"
+                disabled={!dirty || tab.loading}
+                onClick={() => void saveTab(tabId)}
+                title="保存 (Ctrl / Cmd + S)"
+              >
+                <Save size={11} />
+                保存
+              </button>
+            </>
+          )}
+        </span>
+      </div>
+    </div>
+  );
+}

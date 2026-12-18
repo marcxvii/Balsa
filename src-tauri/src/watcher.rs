@@ -1,0 +1,110 @@
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::sync::mpsc;
+use std::time::Duration;
+
+use notify::{Event, RecursiveMode, Watcher};
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, State};
+
+use crate::state::AppState;
+use crate::util::normalize_rel;
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct FsChangePayload {
+    pub paths: Vec<String>,
+    pub git: bool,
+}
+
+fn is_noise(rel: &str) -> bool {
+    rel.split('/').any(|part| part == "node_modules")
+}
+
+/// Start watching the project root. Replaces any previous watcher, which also stops its thread.
+#[tauri::command]
+pub fn watch_project(
+    root: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let canonical = std::fs::canonicalize(&root)
+        .map_err(|e| format!("无法定位项目目录 {}: {}", root, e))?;
+    let (tx, rx) = mpsc::channel::<notify::Result<Event>>();
+
+    let mut watcher = notify::recommended_watcher(move |res| {
+        let _ = tx.send(res);
+    })
+    .map_err(|e| format!("无法创建文件监听器: {}", e))?;
+
+    watcher
+        .watch(&canonical, RecursiveMode::Recursive)
+        .map_err(|e| format!("无法监听项目目录: {}", e))?;
+
+    let mut guard = state
+        .watcher
+        .lock()
+        .map_err(|_| "文件监听器状态异常".to_string())?;
+    // Dropping the previous watcher closes its channel and ends the previous thread.
+    *guard = Some(watcher);
+
+    let watch_root: PathBuf = canonical;
+    std::thread::Builder::new()
+        .name("balsa-fs-watch".to_string())
+        .spawn(move || {
+            loop {
+                let first = match rx.recv() {
+                    Ok(ev) => ev,
+                    Err(_) => break,
+                };
+                let mut events = vec![first];
+                loop {
+                    match rx.recv_timeout(Duration::from_millis(250)) {
+                        Ok(ev) => events.push(ev),
+                        Err(mpsc::RecvTimeoutError::Timeout) => break,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
+                }
+
+                let mut paths: BTreeSet<String> = BTreeSet::new();
+                let mut git = false;
+                for ev in events.into_iter().flatten() {
+                    for p in ev.paths {
+                        let Ok(rel) = p.strip_prefix(&watch_root) else {
+                            continue;
+                        };
+                        let rel = normalize_rel(&rel.to_string_lossy());
+                        if rel.is_empty() {
+                            continue;
+                        }
+                        if rel == ".git" || rel.starts_with(".git/") {
+                            git = true;
+                            continue;
+                        }
+                        if is_noise(&rel) {
+                            continue;
+                        }
+                        paths.insert(rel);
+                    }
+                }
+
+                if paths.is_empty() && !git {
+                    continue;
+                }
+                let payload = FsChangePayload {
+                    paths: paths.into_iter().collect(),
+                    git,
+                };
+                let _ = app.emit("fs-changed", payload);
+            }
+        })
+        .map_err(|e| format!("无法启动文件监听线程: {}", e))?;
+
+    Ok(())
+}
+
+#[tauri::command]
+pub fn unwatch_project(state: State<'_, AppState>) {
+    if let Ok(mut guard) = state.watcher.lock() {
+        *guard = None;
+    }
+}
