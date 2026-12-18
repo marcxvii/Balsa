@@ -67,6 +67,7 @@ import {
 } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 import type { Diagnostic, DiffResult, PackageScript } from "../types";
+import { EditorLru } from "./editorLru";
 
 export const readOnlyCompartment = new Compartment();
 export const scriptGutterCompartment = new Compartment();
@@ -492,7 +493,7 @@ export function createFileState(opts: {
       lineNumbers(),
       highlightActiveLineGutter(),
       highlightSpecialChars(),
-      history(),
+      history({ minDepth: 200 }),
       drawSelection(),
       dropCursor(),
       indentOnInput(),
@@ -724,42 +725,64 @@ export function buildScriptGutter(
   });
 }
 
-// ---------- Per-tab EditorState cache ----------
+// ---------- Per-tab EditorState cache (LRU, dirty tabs are never evicted) ----------
 
-interface CacheEntry {
-  state: EditorState;
-  rev: number;
-}
+const EDITOR_CACHE_LIMIT = 16;
 
-const editorCache = new Map<string, CacheEntry>();
+const editorCache = new EditorLru<EditorState>(EDITOR_CACHE_LIMIT);
 
 export function getCachedEditorState(tabId: string, rev: number): EditorState | null {
-  const entry = editorCache.get(tabId);
-  if (entry && entry.rev === rev) return entry.state;
-  return null;
+  return editorCache.get(tabId, rev);
 }
 
 export function setCachedEditorState(tabId: string, state: EditorState, rev: number): void {
-  editorCache.set(tabId, { state, rev });
+  editorCache.set(tabId, state, rev);
+}
+
+export function markEditorTabDirty(tabId: string, dirty: boolean): void {
+  editorCache.setDirty(tabId, dirty);
+}
+
+export function setActiveEditorTab(tabId: string | null): void {
+  editorCache.setActive(tabId);
 }
 
 export function dropEditorCache(tabId: string): void {
-  editorCache.delete(tabId);
+  editorCache.drop(tabId);
+  scrollPositions.delete(tabId);
+  tabCallbacks.delete(tabId);
+  tabReaders.delete(tabId);
 }
 
 export function clearEditorCache(): void {
   editorCache.clear();
+  scrollPositions.clear();
+  tabCallbacks.clear();
+  tabReaders.clear();
 }
 
-const flushHandlers = new Map<string, () => void>();
+const scrollPositions = new Map<string, { top: number; left: number }>();
 
-export function registerTabFlush(tabId: string, flush: () => void): () => void {
-  flushHandlers.set(tabId, flush);
+export function saveTabScroll(tabId: string, top: number, left: number): void {
+  scrollPositions.set(tabId, { top, left });
+}
+
+export function getTabScroll(tabId: string): { top: number; left: number } | null {
+  return scrollPositions.get(tabId) ?? null;
+}
+
+const tabReaders = new Map<string, () => string>();
+
+export function registerTabFlush(tabId: string, read: () => string): () => void {
+  tabReaders.set(tabId, read);
   return () => {
-    if (flushHandlers.get(tabId) === flush) flushHandlers.delete(tabId);
+    if (tabReaders.get(tabId) === read) tabReaders.delete(tabId);
   };
 }
 
-export function flushTab(tabId: string): void {
-  flushHandlers.get(tabId)?.();
+export function flushTab(tabId: string): string | null {
+  const read = tabReaders.get(tabId);
+  if (read) return read();
+  const state = editorCache.read(tabId);
+  return state ? state.doc.toString() : null;
 }

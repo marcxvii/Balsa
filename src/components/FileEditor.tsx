@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { openSearchPanel } from "@codemirror/search";
 import { Transaction } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
@@ -9,12 +9,17 @@ import {
   detectIndentation,
   diagnosticsTransaction,
   flashLines,
+  flushTab,
   getCachedEditorState,
+  getTabScroll,
+  markEditorTabDirty,
   readOnlyCompartment,
   readOnlyExtension,
   registerTabCallbacks,
   registerTabFlush,
+  saveTabScroll,
   scriptGutterCompartment,
+  setActiveEditorTab,
   setCachedEditorState,
   wrapCompartment,
   wrapExtension,
@@ -47,20 +52,23 @@ function jumpTo(view: EditorView, lineNo: number, column: number | null) {
   view.focus();
 }
 
-const SYNC_DELAY_MS = 140;
+const CURSOR_SYNC_MS = 60;
 
-export function FileEditor({ tab }: { tab: EditorTab }) {
+export function FileEditor({ tab, detached }: { tab: EditorTab | null; detached: boolean }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
-  const revRef = useRef(tab.rev);
-  const savedContentRef = useRef(tab.savedContent);
-  savedContentRef.current = tab.savedContent;
+  const currentTabIdRef = useRef<string | null>(null);
+  const activeTabRef = useRef<EditorTab | null>(tab);
+  activeTabRef.current = tab;
+  const revRef = useRef(0);
   const suppressRef = useRef(false);
-  const syncTimerRef = useRef<number | null>(null);
-  const pendingSyncRef = useRef(false);
-  const [dirty, setDirty] = useState(
-    !tab.loading && !tab.error && tab.content !== tab.savedContent,
-  );
+  const readerCleanupRef = useRef<(() => void) | null>(null);
+  const callbacksCleanupRef = useRef<(() => void) | null>(null);
+  const cursorTimerRef = useRef<number | null>(null);
+  const pendingCursorRef = useRef<{ line: number; column: number } | null>(null);
+  const scrollRafRef = useRef<number | null>(null);
+  const restoreRafRef = useRef<number | null>(null);
+  const scrollHandlerRef = useRef<(() => void) | null>(null);
   const [gotoOpen, setGotoOpen] = useState(false);
   const [gotoValue, setGotoValue] = useState("");
   const readonlyHintAtRef = useRef(0);
@@ -69,31 +77,125 @@ export function FileEditor({ tab }: { tab: EditorTab }) {
   const packages = useApp((s) => s.packages);
   const wordWrap = useApp((s) => s.wordWrap);
   const setWordWrap = useApp((s) => s.setWordWrap);
-  const tabId = tab.id;
-  const path = tab.path;
-  const isMd = isMarkdownPath(path);
-  const preview = isMd && tab.preview;
+  const tabId = tab?.id ?? null;
+  const path = tab?.path ?? "";
+  const isMd = tab ? isMarkdownPath(tab.path) : false;
+  const preview = isMd && !!tab?.preview;
   const indentLabel = useMemo(
-    () => detectIndentation(tab.savedContent || tab.content).label,
+    () => detectIndentation(tab?.savedContent || tab?.content || "").label,
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [tab.path, tab.savedContent],
+    [tab?.path, tab?.savedContent],
   );
 
-  const flushContent = () => {
-    if (syncTimerRef.current != null) {
-      window.clearTimeout(syncTimerRef.current);
-      syncTimerRef.current = null;
+  const pushCursor = (line: number, column: number, immediate = false) => {
+    pendingCursorRef.current = { line, column };
+    if (immediate) {
+      if (cursorTimerRef.current != null) {
+        window.clearTimeout(cursorTimerRef.current);
+        cursorTimerRef.current = null;
+      }
+      const s = getState();
+      if (s.cursor.line !== line || s.cursor.column !== column) {
+        s.patch({ cursor: { line, column } });
+      }
+      pendingCursorRef.current = null;
+      return;
     }
+    if (cursorTimerRef.current != null) return;
+    cursorTimerRef.current = window.setTimeout(() => {
+      cursorTimerRef.current = null;
+      const p = pendingCursorRef.current;
+      pendingCursorRef.current = null;
+      if (!p) return;
+      const s = getState();
+      if (s.cursor.line !== p.line || s.cursor.column !== p.column) s.patch({ cursor: p });
+    }, CURSOR_SYNC_MS);
+  };
+
+  const callbacksRef = useRef<EditorCallbacks | null>(null);
+  if (!callbacksRef.current) {
+    callbacksRef.current = {
+      onDocChange: () => {
+        if (suppressRef.current) return;
+        const id = currentTabIdRef.current;
+        if (!id) return;
+        markEditorTabDirty(id, true);
+        const s = getState();
+        const cur = s.tabs.find((t) => t.id === id);
+        if (cur && !cur.dirty) s.patchTab(id, { dirty: true });
+      },
+      onUpdate: (state) => {
+        const id = currentTabIdRef.current;
+        if (!id) return;
+        setCachedEditorState(id, state, revRef.current);
+      },
+      onCursor: (line, column) => pushCursor(line, column),
+    };
+  }
+
+  const cancelScrollRaf = () => {
+    if (scrollRafRef.current != null) {
+      window.cancelAnimationFrame(scrollRafRef.current);
+      scrollRafRef.current = null;
+    }
+  };
+
+  const cancelRestoreRaf = () => {
+    if (restoreRafRef.current != null) {
+      window.cancelAnimationFrame(restoreRafRef.current);
+      restoreRafRef.current = null;
+    }
+  };
+
+  const saveCurrentScroll = () => {
+    const id = currentTabIdRef.current;
     const view = viewRef.current;
-    if (!view || !pendingSyncRef.current) return;
-    pendingSyncRef.current = false;
-    const doc = view.state.doc.toString();
-    getState().patchTab(tabId, { content: doc });
-    setDirty(doc !== savedContentRef.current);
+    if (!id || !view) return;
+    saveTabScroll(id, view.scrollDOM.scrollTop, view.scrollDOM.scrollLeft);
+  };
+
+  const restoreScroll = (id: string, resetIfMissing: boolean) => {
+    const view = viewRef.current;
+    if (!view) return;
+    const apply = () => {
+      if (viewRef.current !== view || currentTabIdRef.current !== id) return;
+      const pos = getTabScroll(id);
+      if (pos) {
+        view.scrollDOM.scrollTop = pos.top;
+        view.scrollDOM.scrollLeft = pos.left;
+      } else if (resetIfMissing) {
+        view.scrollDOM.scrollTop = 0;
+        view.scrollDOM.scrollLeft = 0;
+      }
+    };
+    apply();
+    cancelRestoreRaf();
+    restoreRafRef.current = window.requestAnimationFrame(() => {
+      restoreRafRef.current = null;
+      apply();
+    });
+  };
+
+  const detachCurrent = () => {
+    cancelScrollRaf();
+    cancelRestoreRaf();
+    if (cursorTimerRef.current != null) {
+      window.clearTimeout(cursorTimerRef.current);
+      cursorTimerRef.current = null;
+    }
+    pendingCursorRef.current = null;
+    readerCleanupRef.current?.();
+    readerCleanupRef.current = null;
+    callbacksCleanupRef.current?.();
+    callbacksCleanupRef.current = null;
+    setActiveEditorTab(null);
+    currentTabIdRef.current = null;
+    revRef.current = 0;
   };
 
   const openGotoLine = () => {
-    if (tab.loading || tab.error) return;
+    const cur = activeTabRef.current;
+    if (!cur || cur.loading || cur.error) return;
     setGotoValue("");
     setGotoOpen(true);
   };
@@ -112,73 +214,135 @@ export function FileEditor({ tab }: { tab: EditorTab }) {
     setGotoOpen(false);
   };
 
-  // Mount / unmount the CodeMirror view (once content is loaded).
-  useEffect(() => {
-    if (tab.loading || tab.error || tab.preview) return;
-    const host = hostRef.current;
-    if (!host || viewRef.current) return;
-    const cur = getState().tabs.find((t) => t.id === tabId);
-    if (!cur || cur.loading || cur.error) return;
-
-    revRef.current = cur.rev;
-    const callbacks: EditorCallbacks = {
-      onDocChange: () => {
-        if (suppressRef.current) return;
-        pendingSyncRef.current = true;
-        setDirty(true);
-        if (syncTimerRef.current != null) window.clearTimeout(syncTimerRef.current);
-        syncTimerRef.current = window.setTimeout(flushContent, SYNC_DELAY_MS);
-      },
-      onCursor: (line, column) => {
-        getState().patch({ cursor: { line, column } });
-      },
-      onUpdate: (state) => {
-        setCachedEditorState(tabId, state, revRef.current);
-      },
-    };
-    const cached = getCachedEditorState(tabId, cur.rev);
-    const currentWrap = getState().wordWrap;
-    const unregisterCallbacks = registerTabCallbacks(tabId, callbacks);
-    const state =
-      cached?.update({ effects: wrapCompartment.reconfigure(wrapExtension(currentWrap)) }).state ??
-      createFileState({
-        tabId,
-        doc: cur.content,
-        path: cur.path,
-        editMode: cur.editMode,
-        wordWrap: currentWrap,
-        callbacks,
-      });
-    const view = new EditorView({ state, parent: host });
-    viewRef.current = view;
-    const unregisterFlush = registerTabFlush(tabId, flushContent);
-    view.focus();
-
-    return () => {
-      flushContent();
-      unregisterFlush();
-      unregisterCallbacks();
-      setCachedEditorState(tabId, view.state, revRef.current);
-      view.destroy();
-      viewRef.current = null;
-    };
-    // Only recreate the view when loading/error/preview state flips for this tab.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tabId, tab.loading, tab.error, tab.preview]);
-
-  // Sync the dirty flag after saves / reloads replace savedContent.
-  useEffect(() => {
-    if (tab.loading || tab.error) return;
-    const view = viewRef.current;
-    if (!view) {
-      if (tab.preview) setDirty(tab.content !== tab.savedContent);
+  // Keep a single EditorView alive and swap EditorState per tab.
+  useLayoutEffect(() => {
+    if (detached) {
+      detachCurrent();
       return;
     }
-    if (!pendingSyncRef.current) {
-      setDirty(view.state.doc.toString() !== tab.savedContent);
+    if (!tab) {
+      const oldId = currentTabIdRef.current;
+      if (oldId && !getState().tabs.some((t) => t.id === oldId)) {
+        detachCurrent();
+      } else if (oldId) {
+        saveCurrentScroll();
+      }
+      return;
     }
+    if (tab.loading || tab.error) return;
+    const cur = getState().tabs.find((t) => t.id === tab.id);
+    if (!cur || cur.loading || cur.error) return;
+    if (currentTabIdRef.current === cur.id) return;
+
+    const oldId = currentTabIdRef.current;
+    if (oldId && oldId !== cur.id) {
+      if (getState().tabs.some((t) => t.id === oldId)) saveCurrentScroll();
+      cancelScrollRaf();
+      cancelRestoreRaf();
+      readerCleanupRef.current?.();
+      readerCleanupRef.current = null;
+      callbacksCleanupRef.current?.();
+      callbacksCleanupRef.current = null;
+    }
+
+    revRef.current = cur.rev;
+    currentTabIdRef.current = cur.id;
+    setActiveEditorTab(cur.id);
+    callbacksCleanupRef.current = registerTabCallbacks(cur.id, callbacksRef.current!);
+
+    const currentWrap = getState().wordWrap;
+    const cached = getCachedEditorState(cur.id, cur.rev);
+    const state = cached
+      ? cached.update({
+          effects: [
+            wrapCompartment.reconfigure(wrapExtension(currentWrap)),
+            readOnlyCompartment.reconfigure(readOnlyExtension(cur.editMode)),
+          ],
+        }).state
+      : createFileState({
+          tabId: cur.id,
+          doc: cur.content,
+          path: cur.path,
+          editMode: cur.editMode,
+          wordWrap: currentWrap,
+          callbacks: callbacksRef.current!,
+        });
+
+    let view = viewRef.current;
+    if (view) {
+      view.setState(state);
+    } else {
+      const host = hostRef.current;
+      if (!host) return;
+      view = new EditorView({ state, parent: host });
+      viewRef.current = view;
+      const onScroll = () => {
+        if (scrollRafRef.current != null) return;
+        const id = currentTabIdRef.current;
+        if (!id) return;
+        scrollRafRef.current = window.requestAnimationFrame(() => {
+          scrollRafRef.current = null;
+          if (currentTabIdRef.current !== id) return;
+          const v = viewRef.current;
+          if (!v) return;
+          saveTabScroll(id, v.scrollDOM.scrollTop, v.scrollDOM.scrollLeft);
+        });
+      };
+      scrollHandlerRef.current = onScroll;
+      view.scrollDOM.addEventListener("scroll", onScroll, { passive: true });
+    }
+
+    setCachedEditorState(cur.id, view.state, cur.rev);
+    markEditorTabDirty(cur.id, cur.dirty);
+    readerCleanupRef.current = registerTabFlush(
+      cur.id,
+      () => viewRef.current?.state.doc.toString() ?? "",
+    );
+    restoreScroll(cur.id, true);
+    const head = view.state.selection.main.head;
+    const line = view.state.doc.lineAt(head);
+    pushCursor(line.number, head - line.from + 1, true);
+    if (!cur.preview) view.focus();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab.savedContent, tab.content, tab.preview, tab.loading, tab.error]);
+  }, [tabId, tab?.loading, tab?.error, detached]);
+
+  // Restore scroll when returning from preview/loading to the editor surface.
+  useLayoutEffect(() => {
+    if (!tab || tab.loading || tab.error || preview) return;
+    if (currentTabIdRef.current !== tab.id) return;
+    restoreScroll(tab.id, false);
+    viewRef.current?.focus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tabId, tab?.preview, tab?.loading, tab?.error]);
+
+  // Unmount: save scroll and tear down the persistent view.
+  useEffect(() => {
+    return () => {
+      saveCurrentScroll();
+      cancelScrollRaf();
+      cancelRestoreRaf();
+      if (cursorTimerRef.current != null) {
+        window.clearTimeout(cursorTimerRef.current);
+        cursorTimerRef.current = null;
+      }
+      readerCleanupRef.current?.();
+      readerCleanupRef.current = null;
+      callbacksCleanupRef.current?.();
+      callbacksCleanupRef.current = null;
+      setActiveEditorTab(null);
+      currentTabIdRef.current = null;
+      const view = viewRef.current;
+      if (view) {
+        if (scrollHandlerRef.current) {
+          view.scrollDOM.removeEventListener("scroll", scrollHandlerRef.current);
+          scrollHandlerRef.current = null;
+        }
+        view.destroy();
+      }
+      viewRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Status bar cursor position opens the go-to-line dialog.
   useEffect(() => {
@@ -186,14 +350,15 @@ export function FileEditor({ tab }: { tab: EditorTab }) {
     window.addEventListener("balsa:goto-line", onGoto);
     return () => window.removeEventListener("balsa:goto-line", onGoto);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab.loading, tab.error]);
+  }, []);
 
   // Apply content revisions coming from outside the editor (reload / discard).
   useEffect(() => {
+    if (!tab) return;
     const view = viewRef.current;
-    if (!view) return;
-    const cur = getState().tabs.find((t) => t.id === tabId);
-    if (!cur) return;
+    if (!view || currentTabIdRef.current !== tab.id) return;
+    const cur = getState().tabs.find((t) => t.id === tab.id);
+    if (!cur || cur.loading || cur.error) return;
     if (revRef.current === cur.rev) return;
     revRef.current = cur.rev;
     if (view.state.doc.toString() !== cur.content) {
@@ -207,39 +372,45 @@ export function FileEditor({ tab }: { tab: EditorTab }) {
         suppressRef.current = false;
       }
     }
-    pendingSyncRef.current = false;
-    setDirty(false);
-    setCachedEditorState(tabId, view.state, cur.rev);
-  }, [tab.rev, tabId]);
+    markEditorTabDirty(cur.id, cur.dirty);
+    setCachedEditorState(cur.id, view.state, cur.rev);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab?.rev, tabId]);
 
   // Read-only / editable compartment.
   useEffect(() => {
+    if (!tab) return;
     const view = viewRef.current;
-    if (!view) return;
+    if (!view || currentTabIdRef.current !== tab.id) return;
     view.dispatch({
       effects: readOnlyCompartment.reconfigure(readOnlyExtension(tab.editMode)),
     });
-  }, [tab.editMode]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab?.editMode, tabId]);
 
   // Word wrap toggle.
   useEffect(() => {
+    if (!tab) return;
     const view = viewRef.current;
-    if (!view) return;
+    if (!view || currentTabIdRef.current !== tab.id) return;
     view.dispatch({ effects: wrapCompartment.reconfigure(wrapExtension(wordWrap)) });
-  }, [wordWrap]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wordWrap, tabId]);
 
   // TypeScript diagnostics for this file.
   useEffect(() => {
+    if (!tab) return;
     const view = viewRef.current;
-    if (!view) return;
+    if (!view || currentTabIdRef.current !== tab.id) return;
     const normPath = normalizePath(path);
     const diags = (tsResult?.diagnostics ?? []).filter((d) => normalizePath(d.file) === normPath);
     view.dispatch(diagnosticsTransaction(view.state, diags));
-  }, [tsResult, path, tab.rev, tab.loading]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tsResult, path, tab?.rev, tab?.loading, tabId]);
 
   // Script run gutter for package.json.
   const pkg = (() => {
-    if (basename(path).toLowerCase() !== "package.json") return undefined;
+    if (!tab || basename(path).toLowerCase() !== "package.json") return undefined;
     const norm = normalizePath(path);
     return packages.find(
       (p: PackageInfo) =>
@@ -249,8 +420,9 @@ export function FileEditor({ tab }: { tab: EditorTab }) {
   const pkgRef = useRef<PackageInfo | undefined>(pkg);
   pkgRef.current = pkg;
   useEffect(() => {
+    if (!tab) return;
     const view = viewRef.current;
-    if (!view) return;
+    if (!view || currentTabIdRef.current !== tab.id) return;
     const current = pkgRef.current;
     if (basename(path).toLowerCase() !== "package.json" || !current) {
       view.dispatch({ effects: scriptGutterCompartment.reconfigure([]) });
@@ -261,26 +433,28 @@ export function FileEditor({ tab }: { tab: EditorTab }) {
       if (p) void terminalManager.runScriptFromPackage(p, name);
     });
     view.dispatch({ effects: scriptGutterCompartment.reconfigure(ext) });
-  }, [pkg, path, tab.loading]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pkg, path, tab?.loading, tabId]);
 
   // Jump to a requested line/column.
   useEffect(() => {
-    if (tab.loading || tab.jumpLine == null) return;
+    if (!tab || tab.loading || tab.jumpLine == null) return;
     if (tab.preview) {
-      getState().patchTab(tabId, { preview: false });
+      getState().patchTab(tab.id, { preview: false });
       return;
     }
     const view = viewRef.current;
-    if (!view) return;
+    if (!view || currentTabIdRef.current !== tab.id) return;
     jumpTo(view, tab.jumpLine, tab.jumpColumn);
-    getState().patchTab(tabId, { jumpLine: null, jumpColumn: null });
-  }, [tab.jumpSeq, tab.jumpLine, tab.jumpColumn, tab.loading, tabId, tab.preview]);
+    getState().patchTab(tab.id, { jumpLine: null, jumpColumn: null });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab?.jumpSeq, tab?.jumpLine, tab?.jumpColumn, tab?.loading, tabId, tab?.preview]);
 
-  const exitEditMode = async () => {
-    flushContent();
-    const cur = getState().tabs.find((t) => t.id === tabId);
+  const exitEditMode = async (id: string) => {
+    const cur = getState().tabs.find((t) => t.id === id);
     if (!cur) return;
-    if (cur.content !== cur.savedContent) {
+    const latest = flushTab(id) ?? cur.content;
+    if (latest !== cur.savedContent) {
       const ok = await getState().confirmAction({
         title: "退出编辑模式？",
         message: "当前有未保存的修改，退出编辑模式将丢弃这些修改。",
@@ -288,61 +462,76 @@ export function FileEditor({ tab }: { tab: EditorTab }) {
         danger: true,
       });
       if (!ok) return;
-      getState().patchTab(tabId, {
+      const still = getState().tabs.find((t) => t.id === id);
+      if (!still) return;
+      getState().patchTab(id, {
         editMode: false,
-        content: cur.savedContent,
-        rev: cur.rev + 1,
+        content: still.savedContent,
+        dirty: false,
+        rev: still.rev + 1,
         externalChange: false,
         externalContent: null,
         externalEol: null,
         externalBom: null,
         externalMtime: null,
       });
+      markEditorTabDirty(id, false);
     } else {
-      getState().patchTab(tabId, { editMode: false });
+      getState().patchTab(id, { editMode: false, dirty: false, content: latest });
+      markEditorTabDirty(id, false);
     }
   };
 
   const toggleEdit = () => {
-    if (tab.editMode) void exitEditMode();
-    else toggleEditMode(tabId);
+    if (!tab) return;
+    if (tab.editMode) void exitEditMode(tab.id);
+    else toggleEditMode(tab.id);
   };
 
   const togglePreview = () => {
-    const cur = getState().tabs.find((t) => t.id === tabId);
+    if (!tab) return;
+    const cur = getState().tabs.find((t) => t.id === tab.id);
     if (!cur || cur.loading || cur.error) return;
     if (!cur.preview) {
-      flushContent();
+      const latest = flushTab(cur.id) ?? cur.content;
       setGotoOpen(false);
-      getState().patchTab(tabId, { preview: true });
+      getState().patchTab(
+        cur.id,
+        latest !== cur.content ? { content: latest, preview: true } : { preview: true },
+      );
     } else {
-      getState().patchTab(tabId, { preview: false });
+      getState().patchTab(cur.id, { preview: false });
     }
   };
 
-  const enterEdit = () => {
-    const cur = getState().tabs.find((t) => t.id === tabId);
+  const enterEdit = (id: string) => {
+    const cur = getState().tabs.find((t) => t.id === id);
     if (!cur || cur.loading || cur.error) return;
-    if (cur.preview) getState().patchTab(tabId, { preview: false });
-    if (!cur.editMode) toggleEditMode(tabId);
+    if (cur.preview) getState().patchTab(id, { preview: false });
+    if (!cur.editMode) toggleEditMode(id);
   };
 
   useEffect(() => {
     const onToggle = () => {
-      const cur = getState().tabs.find((t) => t.id === tabId);
+      const active = activeTabRef.current;
+      if (!active) return;
+      const cur = getState().tabs.find((t) => t.id === active.id);
       if (!cur || cur.kind !== "file" || cur.loading || cur.error) return;
-      if (cur.editMode) void exitEditMode();
-      else enterEdit();
+      if (cur.editMode) void exitEditMode(cur.id);
+      else enterEdit(cur.id);
     };
     window.addEventListener("balsa:toggle-edit", onToggle);
     return () => window.removeEventListener("balsa:toggle-edit", onToggle);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tabId]);
+  }, []);
+
+  const showEditor = !!tab && !tab.error && !preview;
 
   return (
     <div
-      className="flex h-full min-h-0 flex-col bg-editor"
+      className={tab ? "flex h-full min-h-0 flex-1 flex-col bg-editor" : "hidden"}
       onKeyDownCapture={(e) => {
+        if (!tab) return;
         if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
           const key = e.key.toLowerCase();
           if (key === "g") {
@@ -383,7 +572,7 @@ export function FileEditor({ tab }: { tab: EditorTab }) {
         }
       }}
     >
-      {tab.externalChange && (
+      {tab?.externalChange && tabId && (
         <div className="flex shrink-0 items-center gap-2 border-b border-warn/40 bg-warn-bg px-3 py-1.5 text-[12px] text-warn select-none">
           <TriangleAlert size={14} className="shrink-0" />
           <span className="min-w-0 flex-1 truncate">该文件已在磁盘上被修改，而当前标签有未保存的编辑。</span>
@@ -413,25 +602,10 @@ export function FileEditor({ tab }: { tab: EditorTab }) {
           </button>
         </div>
       )}
-      {tab.error ? (
-        <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto p-6">
-          <div className="w-full max-w-[540px] rounded-xl border border-danger/30 bg-danger-bg px-5 py-4 text-[12.5px] leading-relaxed text-danger selectable">
-            <div className="mb-1.5 flex items-center gap-2 text-[13px] font-semibold">
-              <TriangleAlert size={15} className="shrink-0" />
-              无法以文本方式打开文件
-            </div>
-            <div className="whitespace-pre-wrap">{tab.error}</div>
-            <div className="mt-2.5 text-[11.5px] text-secondary">
-              该标签处于只读保护状态，Balsa 不会改写磁盘上的原文件。
-            </div>
-          </div>
-        </div>
-      ) : preview ? (
-        <MarkdownPreview path={path} content={tab.content} />
-      ) : (
-        <div className="relative min-h-0 flex-1 overflow-hidden">
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        <div className={showEditor ? "relative min-h-0 flex-1 overflow-hidden" : "hidden"}>
           <div ref={hostRef} className="absolute inset-0 overflow-hidden" />
-          {gotoOpen && (
+          {tab && gotoOpen && (
             <form
               className="popover fade-in absolute right-3 top-2 z-20 flex items-center gap-1.5 px-2 py-1.5"
               onSubmit={submitGotoLine}
@@ -454,119 +628,140 @@ export function FileEditor({ tab }: { tab: EditorTab }) {
               />
             </form>
           )}
-          {tab.loading && (
+          {tab?.loading && (
             <div className="absolute inset-0 flex items-center justify-center gap-2 bg-editor text-[12.5px] text-muted">
               <Loader2 size={14} className="spin" />
               正在读取文件…
             </div>
           )}
         </div>
-      )}
-      <div className="flex h-7 shrink-0 items-center gap-2 border-t border-border bg-panel px-2.5 text-[11.5px] text-muted select-none">
-        <span className="min-w-0 truncate font-mono" title={tab.path}>
-          {tab.path}
-        </span>
-        {tab.editMode ? (
-          <button
-            className="badge badge-warn shrink-0 cursor-pointer"
-            onClick={toggleEdit}
-            disabled={tab.loading || !!tab.error}
-            title="点击退出编辑模式 (Ctrl+E)"
-          >
-            编辑模式
-          </button>
-        ) : (
-          <button
-            className="badge badge-muted shrink-0 cursor-pointer hover:text-primary"
-            onClick={toggleEdit}
-            disabled={tab.loading || !!tab.error}
-            title="点击进入编辑模式 (Ctrl+E)"
-          >
-            只读
-          </button>
+        {tab?.error && (
+          <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto p-6">
+            <div className="w-full max-w-[540px] rounded-xl border border-danger/30 bg-danger-bg px-5 py-4 text-[12.5px] leading-relaxed text-danger selectable">
+              <div className="mb-1.5 flex items-center gap-2 text-[13px] font-semibold">
+                <TriangleAlert size={15} className="shrink-0" />
+                无法以文本方式打开文件
+              </div>
+              <div className="whitespace-pre-wrap">{tab.error}</div>
+              <div className="mt-2.5 text-[11.5px] text-secondary">
+                该标签处于只读保护状态，Balsa 不会改写磁盘上的原文件。
+              </div>
+            </div>
+          </div>
         )}
-        {dirty && <span className="shrink-0 text-warn">● 未保存</span>}
-        {!tab.loading && !tab.error && (
-          <>
-            <span className="shrink-0 text-[11px]" title="缩进（按文件内容自动检测）">
-              {indentLabel}
-            </span>
-            <span
-              className="shrink-0 font-mono text-[10.5px]"
-              title={`换行符：${tab.eol === "crlf" ? "CRLF" : "LF"}（保存时保持原样）`}
-            >
-              {tab.eol === "crlf" ? "CRLF" : "LF"}
-            </span>
-          </>
-        )}
-        <span className="ml-auto flex shrink-0 items-center gap-1.5">
-          {isMd && !tab.loading && !tab.error && (
+        {tab && preview && <MarkdownPreview path={path} content={tab.content} />}
+      </div>
+      {tab && (
+        <div className="flex h-7 shrink-0 items-center gap-2 border-t border-border bg-panel px-2.5 text-[11.5px] text-muted select-none">
+          <span className="min-w-0 truncate font-mono" title={tab.path}>
+            {tab.path}
+          </span>
+          {tab.editMode ? (
             <button
-              className={`btn btn-xs ${preview ? "text-accent" : ""}`}
-              onClick={togglePreview}
-              aria-pressed={preview}
-              title={preview ? "返回 Markdown 源码" : "预览渲染后的 Markdown"}
-            >
-              {preview ? <FileCode2 size={11} /> : <Eye size={11} />}
-              {preview ? "源码" : "预览"}
-            </button>
-          )}
-          <button
-            className={`icon-btn h-5 w-5 ${wordWrap ? "text-accent" : ""}`}
-            onClick={() => setWordWrap(!wordWrap)}
-            disabled={tab.loading || !!tab.error || preview}
-            aria-pressed={wordWrap}
-            title={`自动换行 (Alt+Z)：${wordWrap ? "已开启" : "已关闭"}`}
-          >
-            <WrapText size={12} />
-          </button>
-          <button
-            className="icon-btn h-5 w-5"
-            onClick={() => {
-              const view = viewRef.current;
-              if (view) openSearchPanel(view);
-            }}
-            disabled={tab.loading || !!tab.error || preview}
-            title="查找 / 替换 (Ctrl+F)"
-          >
-            <Search size={12} />
-          </button>
-          <button
-            className="icon-btn h-5 w-5"
-            onClick={openGotoLine}
-            disabled={tab.loading || !!tab.error || preview}
-            title="跳转到行 (Ctrl+G)"
-          >
-            <Hash size={12} />
-          </button>
-          {!tab.editMode ? (
-            <button
-              className="btn btn-xs"
-              onClick={enterEdit}
+              className="badge badge-warn shrink-0 cursor-pointer"
+              onClick={toggleEdit}
               disabled={tab.loading || !!tab.error}
-              title="切换到编辑模式 (Ctrl+E)"
+              title="点击退出编辑模式 (Ctrl+E)"
             >
-              <Pencil size={11} />
-              编辑
+              编辑模式
             </button>
           ) : (
+            <button
+              className="badge badge-muted shrink-0 cursor-pointer hover:text-primary"
+              onClick={toggleEdit}
+              disabled={tab.loading || !!tab.error}
+              title="点击进入编辑模式 (Ctrl+E)"
+            >
+              只读
+            </button>
+          )}
+          {tab.dirty && <span className="shrink-0 text-warn">● 未保存</span>}
+          {!tab.loading && !tab.error && (
             <>
-              <button className="btn btn-xs" onClick={() => void exitEditMode()} title="退出编辑模式">
-                退出编辑
-              </button>
-              <button
-                className="btn btn-xs btn-primary"
-                disabled={!dirty || tab.loading}
-                onClick={() => void saveTab(tabId)}
-                title="保存 (Ctrl / Cmd + S)"
+              <span className="shrink-0 text-[11px]" title="缩进（按文件内容自动检测）">
+                {indentLabel}
+              </span>
+              <span
+                className="shrink-0 font-mono text-[10.5px]"
+                title={`换行符：${tab.eol === "crlf" ? "CRLF" : "LF"}（保存时保持原样）`}
               >
-                <Save size={11} />
-                保存
-              </button>
+                {tab.eol === "crlf" ? "CRLF" : "LF"}
+              </span>
             </>
           )}
-        </span>
-      </div>
+          <span className="ml-auto flex shrink-0 items-center gap-1.5">
+            {isMd && !tab.loading && !tab.error && (
+              <button
+                className={`btn btn-xs ${preview ? "text-accent" : ""}`}
+                onClick={togglePreview}
+                aria-pressed={preview}
+                title={preview ? "返回 Markdown 源码" : "预览渲染后的 Markdown"}
+              >
+                {preview ? <FileCode2 size={11} /> : <Eye size={11} />}
+                {preview ? "源码" : "预览"}
+              </button>
+            )}
+            <button
+              className={`icon-btn h-5 w-5 ${wordWrap ? "text-accent" : ""}`}
+              onClick={() => setWordWrap(!wordWrap)}
+              disabled={tab.loading || !!tab.error || preview}
+              aria-pressed={wordWrap}
+              title={`自动换行 (Alt+Z)：${wordWrap ? "已开启" : "已关闭"}`}
+            >
+              <WrapText size={12} />
+            </button>
+            <button
+              className="icon-btn h-5 w-5"
+              onClick={() => {
+                const view = viewRef.current;
+                if (view) openSearchPanel(view);
+              }}
+              disabled={tab.loading || !!tab.error || preview}
+              title="查找 / 替换 (Ctrl+F)"
+            >
+              <Search size={12} />
+            </button>
+            <button
+              className="icon-btn h-5 w-5"
+              onClick={openGotoLine}
+              disabled={tab.loading || !!tab.error || preview}
+              title="跳转到行 (Ctrl+G)"
+            >
+              <Hash size={12} />
+            </button>
+            {!tab.editMode ? (
+              <button
+                className="btn btn-xs"
+                onClick={() => enterEdit(tab.id)}
+                disabled={tab.loading || !!tab.error}
+                title="切换到编辑模式 (Ctrl+E)"
+              >
+                <Pencil size={11} />
+                编辑
+              </button>
+            ) : (
+              <>
+                <button
+                  className="btn btn-xs"
+                  onClick={() => void exitEditMode(tab.id)}
+                  title="退出编辑模式"
+                >
+                  退出编辑
+                </button>
+                <button
+                  className="btn btn-xs btn-primary"
+                  disabled={!tab.dirty || tab.loading}
+                  onClick={() => void saveTab(tab.id)}
+                  title="保存 (Ctrl / Cmd + S)"
+                >
+                  <Save size={11} />
+                  保存
+                </button>
+              </>
+            )}
+          </span>
+        </div>
+      )}
     </div>
   );
 }

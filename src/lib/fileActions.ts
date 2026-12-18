@@ -1,5 +1,5 @@
 import { api } from "./api";
-import { dropEditorCache, flushTab } from "./cm";
+import { dropEditorCache, flushTab, markEditorTabDirty } from "./cm";
 import { scheduleGitRefresh } from "./gitActions";
 import { getState, nextTabId, type EditorTab } from "./store";
 import type { DiffNavInfo, DiffResult, DirEntryInfo } from "../types";
@@ -31,6 +31,7 @@ function makeFileTab(id: string, path: string, line: number | null, column: numb
     title: basename(path),
     content: "",
     savedContent: "",
+    dirty: false,
     mtime: 0,
     editMode: true,
     preview: false,
@@ -81,6 +82,7 @@ export async function openFile(
     getState().patchTab(id, {
       content: res.content,
       savedContent: res.content,
+      dirty: false,
       mtime: res.mtime,
       eol: res.eol === "crlf" ? "crlf" : "lf",
       bom: res.bom,
@@ -112,6 +114,7 @@ export function openDiffTab(
       title,
       content: "",
       savedContent: "",
+      dirty: false,
       mtime: 0,
       editMode: false,
       preview: false,
@@ -135,14 +138,14 @@ export function openDiffTab(
 }
 
 export async function saveTab(tabId: string, force = false): Promise<boolean> {
-  flushTab(tabId);
+  const latest = flushTab(tabId);
   const s = getState();
   const root = s.projectRoot;
   const tab = s.tabs.find((t) => t.id === tabId);
   if (!root || !tab || tab.kind !== "file") return false;
   if (!tab.editMode) return false;
   if (tab.loading || tab.error) return false;
-  const contentToSave = tab.content;
+  const contentToSave = latest ?? tab.content;
   try {
     const res = await api.writeFile(
       root,
@@ -152,8 +155,13 @@ export async function saveTab(tabId: string, force = false): Promise<boolean> {
       tab.bom,
       force ? null : tab.mtime,
     );
+    const after = flushTab(tabId);
+    const latestAfter = after ?? contentToSave;
+    const stillDirty = latestAfter !== contentToSave;
     getState().patchTab(tabId, {
+      content: latestAfter,
       savedContent: contentToSave,
+      dirty: stillDirty,
       mtime: res.mtime,
       externalChange: false,
       externalContent: null,
@@ -162,6 +170,7 @@ export async function saveTab(tabId: string, force = false): Promise<boolean> {
       externalMtime: null,
       error: null,
     });
+    markEditorTabDirty(tabId, stillDirty);
     getState().toast(`已保存 ${tab.title}`, "success");
     if (getState().tsAuto && shouldRerunTscForPath(tab.path)) {
       scheduleTscCheck(700);
@@ -195,10 +204,10 @@ export async function saveTab(tabId: string, force = false): Promise<boolean> {
 }
 
 export async function closeTab(tabId: string): Promise<void> {
-  flushTab(tabId);
+  const latest = flushTab(tabId);
   const tab = getState().tabs.find((t) => t.id === tabId);
   if (!tab) return;
-  if (tab.kind === "file" && tab.content !== tab.savedContent) {
+  if (tab.kind === "file" && (latest ?? tab.content) !== tab.savedContent) {
     const ok = await getState().confirmAction({
       title: "放弃未保存的修改？",
       message: `${tab.title} 有未保存的修改，关闭标签页后这些修改将丢失。`,
@@ -218,7 +227,6 @@ export function toggleEditMode(tabId: string): void {
 }
 
 export async function reloadTabFromDisk(tabId: string, force = false): Promise<void> {
-  flushTab(tabId);
   const s = getState();
   const root = s.projectRoot;
   if (!root) return;
@@ -229,9 +237,13 @@ export async function reloadTabFromDisk(tabId: string, force = false): Promise<v
     const cur = getState().tabs.find((t) => t.id === tabId);
     if (!cur || getState().projectRoot !== root) return;
     const eol = res.eol === "crlf" ? "crlf" : "lf";
-    const dirty = cur.content !== cur.savedContent;
-    if (res.content === cur.content) {
+    const latest = flushTab(tabId) ?? cur.content;
+    const dirty = latest !== cur.savedContent;
+    if (res.content === latest) {
       getState().patchTab(tabId, {
+        content: latest,
+        savedContent: res.content,
+        dirty: false,
         mtime: res.mtime,
         eol,
         bom: res.bom,
@@ -243,10 +255,12 @@ export async function reloadTabFromDisk(tabId: string, force = false): Promise<v
         externalMtime: null,
         loading: false,
       });
+      markEditorTabDirty(tabId, false);
     } else if (!dirty || force) {
       getState().patchTab(tabId, {
         content: res.content,
         savedContent: res.content,
+        dirty: false,
         mtime: res.mtime,
         eol,
         bom: res.bom,
@@ -259,6 +273,7 @@ export async function reloadTabFromDisk(tabId: string, force = false): Promise<v
         externalMtime: null,
         loading: false,
       });
+      markEditorTabDirty(tabId, false);
     } else {
       getState().patchTab(tabId, {
         externalChange: true,
@@ -289,6 +304,7 @@ export function acceptExternalVersion(tabId: string): void {
   getState().patchTab(tabId, {
     content: tab.externalContent,
     savedContent: tab.externalContent,
+    dirty: false,
     mtime: tab.externalMtime ?? tab.mtime,
     bom: tab.externalBom ?? tab.bom,
     externalContent: null,
@@ -299,6 +315,7 @@ export function acceptExternalVersion(tabId: string): void {
     eol: tab.externalEol ?? tab.eol,
     rev: tab.rev + 1,
   });
+  markEditorTabDirty(tabId, false);
 }
 
 export function dismissExternalChange(tabId: string): void {
@@ -475,7 +492,10 @@ export async function deleteTreePath(rel: string, isDir: boolean): Promise<boole
   if (!root) return false;
   const normRel = normalizePath(rel);
   const affected = getState().tabs.filter((t) => t.kind === "file" && isUnder(t.path, normRel));
-  const dirty = affected.filter((t) => t.content !== t.savedContent);
+  const dirty = affected.filter((t) => {
+    const latest = flushTab(t.id) ?? t.content;
+    return latest !== t.savedContent;
+  });
   const label = isDir ? `文件夹「${basename(rel)}」及其全部内容` : `文件「${basename(rel)}」`;
   const dirtyNote =
     dirty.length > 0

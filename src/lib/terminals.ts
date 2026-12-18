@@ -11,6 +11,9 @@ const FRAME_DATA = 0;
 const FRAME_EXIT = 1;
 const FRAME_ERROR = 2;
 const SCROLLBACK_LINES = 4000;
+const PENDING_OUT_LIMIT = 1024 * 1024;
+const ACK_FLUSH_MS = 16;
+const ACK_BATCH_BYTES = 64 * 1024;
 const TERMINAL_FONT = '"JetBrains Mono", "Cascadia Mono", Consolas, "Courier New", monospace';
 
 const TERMINAL_THEMES: Record<Theme, ITheme> = {
@@ -163,6 +166,11 @@ function parseExitCode(payload: Uint8Array): number | null {
   return new DataView(payload.buffer, payload.byteOffset, 4).getUint32(0, true);
 }
 
+interface PendingChunk {
+  data: Uint8Array;
+  credited: boolean;
+}
+
 interface LiveTerminal {
   id: string;
   title: string;
@@ -178,7 +186,10 @@ interface LiveTerminal {
   exited: boolean;
   exitCode: number | null;
   disposed: boolean;
-  pendingOut: Uint8Array[];
+  pendingOut: PendingChunk[];
+  pendingBytes: number;
+  ackPending: number;
+  ackTimer: number | undefined;
   resizeObs: ResizeObserver | null;
   resizeTimer: number | undefined;
   webgl: { dispose: () => void } | null;
@@ -216,6 +227,44 @@ class TerminalManager {
     }
   }
 
+  private queueAck(live: LiveTerminal, bytes: number): void {
+    if (live.disposed || bytes <= 0) return;
+    live.ackPending += bytes;
+    if (live.ackPending >= ACK_BATCH_BYTES) {
+      this.flushAck(live);
+      return;
+    }
+    if (live.ackTimer === undefined) {
+      live.ackTimer = window.setTimeout(() => {
+        live.ackTimer = undefined;
+        this.flushAck(live);
+      }, ACK_FLUSH_MS);
+    }
+  }
+
+  private flushAck(live: LiveTerminal): void {
+    const bytes = live.ackPending;
+    live.ackPending = 0;
+    if (live.disposed || bytes <= 0) return;
+    void invoke("pty_ack", { id: live.id, bytes }).catch(() => undefined);
+  }
+
+  private writeCredited(live: LiveTerminal, data: Uint8Array): void {
+    if (live.disposed) return;
+    live.term.write(data, () => this.queueAck(live, data.length));
+  }
+
+  private queuePending(live: LiveTerminal, data: Uint8Array, credited: boolean): void {
+    live.pendingOut.push({ data, credited });
+    live.pendingBytes += data.length;
+    while (live.pendingBytes > PENDING_OUT_LIMIT && live.pendingOut.length > 1) {
+      const dropped = live.pendingOut.shift();
+      if (!dropped) break;
+      live.pendingBytes -= dropped.data.length;
+      if (dropped.credited) this.queueAck(live, dropped.data.length);
+    }
+  }
+
   private handleFrame(live: LiveTerminal, raw: ArrayBuffer | Uint8Array | number[]): void {
     if (live.disposed) return;
     const arr = toBytes(raw);
@@ -224,8 +273,8 @@ class TerminalManager {
     const payload = arr.subarray(1);
     if (tag === FRAME_DATA) {
       const data = payload.slice();
-      if (!live.opened) live.pendingOut.push(data);
-      else live.term.write(data);
+      if (!live.opened) this.queuePending(live, data, true);
+      else this.writeCredited(live, data);
     } else if (tag === FRAME_EXIT) {
       const code = parseExitCode(payload);
       live.exited = true;
@@ -238,7 +287,7 @@ class TerminalManager {
             ? "\r\n\x1b[90m[进程已退出，退出码 0]\x1b[0m\r\n"
             : `\r\n\x1b[31m[进程已退出，退出码 ${code}]\x1b[0m\r\n`;
       const notice = new TextEncoder().encode(noticeText);
-      if (!live.opened) live.pendingOut.push(notice);
+      if (!live.opened) this.queuePending(live, notice, false);
       else live.term.write(notice);
       this.markExited(live.id, code);
     } else if (tag === FRAME_ERROR) {
@@ -367,6 +416,9 @@ class TerminalManager {
       exitCode: null,
       disposed: false,
       pendingOut: [],
+      pendingBytes: 0,
+      ackPending: 0,
+      ackTimer: undefined,
       resizeObs: null,
       resizeTimer: undefined,
       webgl: null,
@@ -442,8 +494,13 @@ class TerminalManager {
     if (!live.opened) {
       live.term.open(el);
       live.opened = true;
-      for (const chunk of live.pendingOut) live.term.write(chunk);
+      const pending = live.pendingOut;
       live.pendingOut = [];
+      live.pendingBytes = 0;
+      for (const chunk of pending) {
+        if (chunk.credited) this.writeCredited(live, chunk.data);
+        else live.term.write(chunk.data);
+      }
     }
     live.resizeObs?.disconnect();
     live.resizeObs = new ResizeObserver(() => this.fit(id));
@@ -560,6 +617,11 @@ class TerminalManager {
       live.resizeObs?.disconnect();
       live.resizeObs = null;
       window.clearTimeout(live.resizeTimer);
+      window.clearTimeout(live.ackTimer);
+      live.ackTimer = undefined;
+      live.ackPending = 0;
+      live.pendingOut = [];
+      live.pendingBytes = 0;
       try {
         live.webgl?.dispose();
       } catch {
@@ -593,6 +655,11 @@ class TerminalManager {
       live.resizeObs?.disconnect();
       live.resizeObs = null;
       window.clearTimeout(live.resizeTimer);
+      window.clearTimeout(live.ackTimer);
+      live.ackTimer = undefined;
+      live.ackPending = 0;
+      live.pendingOut = [];
+      live.pendingBytes = 0;
       try {
         live.webgl?.dispose();
       } catch {

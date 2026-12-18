@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command as StdCommand, Stdio};
@@ -17,8 +17,182 @@ use crate::util::hide_console;
 
 const FRAME_DATA: u8 = 0;
 const FRAME_EXIT: u8 = 1;
+const FRAME_ERROR: u8 = 2;
 const MAX_FRAME_BYTES: usize = 48 * 1024;
 const FLUSH_INTERVAL_MS: u64 = 12;
+const READER_BUFFER_LIMIT: usize = 512 * 1024;
+const FRONTEND_CREDIT_LIMIT: usize = 512 * 1024;
+
+#[derive(Default)]
+struct OutputState {
+    buf: VecDeque<u8>,
+    eof: bool,
+    closed: bool,
+    in_flight: usize,
+}
+
+enum FlushStep {
+    Data(Vec<u8>),
+    Done,
+    Closed,
+}
+
+struct OutputChannel {
+    state: Mutex<OutputState>,
+    cv: Condvar,
+    reader_limit: usize,
+    credit_limit: usize,
+}
+
+impl OutputChannel {
+    fn new(reader_limit: usize, credit_limit: usize) -> Self {
+        Self {
+            state: Mutex::new(OutputState::default()),
+            cv: Condvar::new(),
+            reader_limit: reader_limit.max(1),
+            credit_limit: credit_limit.max(1),
+        }
+    }
+
+    // Blocks the PTY reader thread once the queue is full, applying backpressure to the child.
+    fn push(&self, data: &[u8]) -> bool {
+        let mut guard = self.state.lock().unwrap();
+        while !guard.closed
+            && !data.is_empty()
+            && !guard.buf.is_empty()
+            && guard.buf.len() + data.len() > self.reader_limit
+        {
+            guard = self.cv.wait(guard).unwrap();
+        }
+        if guard.closed {
+            return false;
+        }
+        guard.buf.extend(data);
+        if guard.buf.len() >= MAX_FRAME_BYTES {
+            self.cv.notify_all();
+        }
+        true
+    }
+
+    fn finish(&self) {
+        let mut guard = self.state.lock().unwrap();
+        guard.eof = true;
+        self.cv.notify_all();
+    }
+
+    fn close(&self) {
+        let mut guard = self.state.lock().unwrap();
+        guard.closed = true;
+        self.cv.notify_all();
+    }
+
+    fn ack(&self, bytes: usize) {
+        let mut guard = self.state.lock().unwrap();
+        guard.in_flight = guard.in_flight.saturating_sub(bytes);
+        self.cv.notify_all();
+    }
+
+    fn next_batch(&self) -> FlushStep {
+        let mut guard = self.state.lock().unwrap();
+        loop {
+            if guard.closed {
+                return FlushStep::Closed;
+            }
+            if guard.eof && guard.buf.is_empty() {
+                return FlushStep::Done;
+            }
+            let credit = self.credit_limit.saturating_sub(guard.in_flight);
+            if !guard.buf.is_empty() && credit > 0 {
+                let n = guard.buf.len().min(MAX_FRAME_BYTES).min(credit);
+                let batch: Vec<u8> = guard.buf.drain(..n).collect();
+                guard.in_flight += n;
+                self.cv.notify_all();
+                return FlushStep::Data(batch);
+            }
+            if guard.buf.is_empty() && !guard.eof {
+                let (next, _) = self
+                    .cv
+                    .wait_timeout(guard, Duration::from_millis(FLUSH_INTERVAL_MS))
+                    .unwrap();
+                guard = next;
+            } else {
+                guard = self.cv.wait(guard).unwrap();
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+struct JobHandle(windows::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+unsafe impl Send for JobHandle {}
+
+#[cfg(windows)]
+unsafe impl Sync for JobHandle {}
+
+#[cfg(windows)]
+impl Drop for JobHandle {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn create_job_for_pid(pid: Option<u32>) -> Option<JobHandle> {
+    use core::ffi::c_void;
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+    use windows::Win32::System::Threading::{
+        OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
+    };
+    unsafe {
+        let raw_job = match CreateJobObjectW(None, PCWSTR::null()) {
+            Ok(handle) => handle,
+            Err(e) => {
+                eprintln!("[balsa] CreateJobObjectW failed: {}", e);
+                return None;
+            }
+        };
+        let job = JobHandle(raw_job);
+        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let set_result = SetInformationJobObject(
+            job.0,
+            JobObjectExtendedLimitInformation,
+            &info as *const _ as *const c_void,
+            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        );
+        if let Err(e) = set_result {
+            eprintln!("[balsa] SetInformationJobObject failed: {}", e);
+            return None;
+        }
+        let Some(pid) = pid else {
+            return Some(job);
+        };
+        match OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, false, pid) {
+            Ok(process) => {
+                let assign_result = AssignProcessToJobObject(job.0, process);
+                let _ = CloseHandle(process);
+                if let Err(e) = assign_result {
+                    eprintln!("[balsa] AssignProcessToJobObject failed: {}", e);
+                }
+                Some(job)
+            }
+            Err(e) => {
+                eprintln!("[balsa] OpenProcess for job assignment failed: {}", e);
+                Some(job)
+            }
+        }
+    }
+}
 
 pub struct PtySession {
     pub master: Box<dyn MasterPty + Send>,
@@ -26,6 +200,9 @@ pub struct PtySession {
     pub child: Arc<Mutex<Box<dyn Child + Send + Sync>>>,
     pub pid: Option<u32>,
     pub exited: Arc<AtomicBool>,
+    output: Arc<OutputChannel>,
+    #[cfg(windows)]
+    _job: Option<JobHandle>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -279,6 +456,9 @@ fn pty_create_impl(
     let exited_reader = exited.clone();
     let child_shared: Arc<Mutex<Box<dyn Child + Send + Sync>>> = Arc::new(Mutex::new(child));
     let child_wait = child_shared.clone();
+    let output = Arc::new(OutputChannel::new(READER_BUFFER_LIMIT, FRONTEND_CREDIT_LIMIT));
+    #[cfg(windows)]
+    let job = create_job_for_pid(pid);
 
     let session = PtySession {
         master: pair.master,
@@ -286,6 +466,9 @@ fn pty_create_impl(
         child: child_shared,
         pid,
         exited: exited.clone(),
+        output: output.clone(),
+        #[cfg(windows)]
+        _job: job,
     };
 
     {
@@ -296,10 +479,8 @@ fn pty_create_impl(
         map.insert(id.clone(), session);
     }
 
-    // Reader: drain PTY into a shared buffer.
-    let buf: Arc<(Mutex<(Vec<u8>, bool)>, Condvar)> =
-        Arc::new((Mutex::new((Vec::new(), false)), Condvar::new()));
-    let buf_reader = buf.clone();
+    // Reader: drain PTY into the bounded output channel; blocks when the queue is full.
+    let output_reader = output.clone();
     let reader_name = format!("balsa-pty-read-{}", id);
     thread::Builder::new()
         .name(reader_name)
@@ -309,47 +490,26 @@ fn pty_create_impl(
                 match reader.read(&mut chunk) {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
-                        let (lock, cv) = &*buf_reader;
-                        let mut guard = lock.lock().unwrap();
-                        guard.0.extend_from_slice(&chunk[..n]);
-                        let big = guard.0.len() >= MAX_FRAME_BYTES;
-                        drop(guard);
-                        if big {
-                            cv.notify_one();
+                        if !output_reader.push(&chunk[..n]) {
+                            break;
                         }
                     }
                 }
             }
-            let (lock, cv) = &*buf_reader;
-            let mut guard = lock.lock().unwrap();
-            guard.1 = true;
-            drop(guard);
-            cv.notify_one();
+            output_reader.finish();
         })
         .map_err(|e| format!("无法启动终端读取线程: {}", e))?;
 
-    // Flusher: batch raw bytes and send them through the IPC Channel every ~12ms.
+    // Flusher: batch raw bytes and send them through the IPC Channel every ~12ms,
+    // gated by frontend write acknowledgements.
     let flusher_name = format!("balsa-pty-flush-{}", id);
     thread::Builder::new()
         .name(flusher_name)
-        .spawn(move || {
-            let (lock, cv) = &*buf;
-            loop {
-                let drained: Vec<u8>;
-                let done: bool;
-                {
-                    let mut guard = lock.lock().unwrap();
-                    if guard.0.is_empty() && !guard.1 {
-                        let (g, _) = cv.wait_timeout(guard, Duration::from_millis(FLUSH_INTERVAL_MS)).unwrap();
-                        guard = g;
-                    }
-                    drained = std::mem::take(&mut guard.0);
-                    done = guard.1;
-                }
-                for part in drained.chunks(MAX_FRAME_BYTES) {
-                    send_frame(&on_event, FRAME_DATA, part);
-                }
-                if done {
+        .spawn(move || loop {
+            match output.next_batch() {
+                FlushStep::Closed => break,
+                FlushStep::Data(part) => send_frame(&on_event, FRAME_DATA, &part),
+                FlushStep::Done => {
                     exited_reader.store(true, Ordering::SeqCst);
                     let mut code: Option<u32> = None;
                     for _ in 0..80 {
@@ -442,15 +602,29 @@ fn kill_tree_by_pid(pid: u32) {
     }
 }
 
+#[tauri::command]
+pub fn pty_ack(id: String, bytes: usize, state: State<'_, AppState>) -> Result<(), String> {
+    let output = {
+        let map = state.pty.lock().map_err(|_| "终端会话状态异常".to_string())?;
+        map.get(&id).map(|session| session.output.clone())
+    };
+    if let Some(output) = output {
+        output.ack(bytes);
+    }
+    Ok(())
+}
+
 fn kill_session(session: PtySession) {
     session.exited.store(true, Ordering::SeqCst);
+    session.output.close();
     if let Some(pid) = session.pid {
         kill_tree_by_pid(pid);
     }
     if let Ok(mut child) = session.child.lock() {
         let _ = child.kill();
     }
-    // Dropping the session closes the PTY master, which ends the reader/flusher threads.
+    // Dropping the session closes the PTY master and the Job Object handle, which
+    // terminates any remaining processes in the job via KILL_ON_JOB_CLOSE.
     drop(session);
 }
 
@@ -480,5 +654,111 @@ pub fn kill_all(state: &AppState) {
     };
     for session in sessions {
         kill_session(session);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    #[test]
+    fn output_channel_blocks_reader_when_buffer_full() {
+        let ch = Arc::new(OutputChannel::new(32, 1024));
+        assert!(ch.push(&[1u8; 24]));
+        let (tx, rx) = mpsc::channel();
+        let writer = ch.clone();
+        let handle = thread::spawn(move || {
+            assert!(writer.push(&[2u8; 24]));
+            let _ = tx.send(());
+        });
+        assert!(
+            rx.recv_timeout(Duration::from_millis(80)).is_err(),
+            "reader push should block while queue exceeds limit"
+        );
+        match ch.next_batch() {
+            FlushStep::Data(data) => assert_eq!(data, vec![1u8; 24]),
+            _ => panic!("expected data batch"),
+        }
+        rx.recv_timeout(Duration::from_secs(1))
+            .expect("blocked push should resume after drain");
+        handle.join().unwrap();
+        match ch.next_batch() {
+            FlushStep::Data(data) => assert_eq!(data, vec![2u8; 24]),
+            _ => panic!("expected second data batch"),
+        }
+    }
+
+    #[test]
+    fn output_channel_credit_gates_flusher_until_ack() {
+        let ch = Arc::new(OutputChannel::new(1024, 8));
+        assert!(ch.push(b"0123456789"));
+        match ch.next_batch() {
+            FlushStep::Data(data) => assert_eq!(data, b"01234567"),
+            _ => panic!("expected first batch"),
+        }
+        let (tx, rx) = mpsc::channel();
+        let flusher = ch.clone();
+        let handle = thread::spawn(move || {
+            let step = flusher.next_batch();
+            let _ = tx.send(step);
+        });
+        assert!(
+            rx.recv_timeout(Duration::from_millis(80)).is_err(),
+            "flusher should wait when frontend credit is exhausted"
+        );
+        ch.ack(8);
+        match rx.recv_timeout(Duration::from_secs(1)).expect("ack should release credit") {
+            FlushStep::Data(data) => assert_eq!(data, b"89"),
+            _ => panic!("expected second batch"),
+        }
+        handle.join().unwrap();
+        ch.finish();
+        assert!(matches!(ch.next_batch(), FlushStep::Done));
+    }
+
+    #[test]
+    fn output_channel_close_wakes_blocked_flusher() {
+        let ch = Arc::new(OutputChannel::new(1024, 4));
+        assert!(ch.push(b"abcd"));
+        assert!(matches!(ch.next_batch(), FlushStep::Data(_)));
+        assert!(ch.push(b"efgh"));
+        let (tx, rx) = mpsc::channel();
+        let flusher = ch.clone();
+        thread::spawn(move || {
+            let closed = matches!(flusher.next_batch(), FlushStep::Closed);
+            let _ = tx.send(closed);
+        });
+        assert!(rx.recv_timeout(Duration::from_millis(80)).is_err());
+        ch.close();
+        assert!(rx.recv_timeout(Duration::from_secs(1)).unwrap());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn job_object_kills_process_tree_when_closed() {
+        let mut cmd = StdCommand::new("cmd.exe");
+        cmd.args(["/C", "ping -n 30 127.0.0.1 > NUL"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        hide_console(&mut cmd);
+        let mut child = cmd.spawn().expect("spawn test process");
+        let job = create_job_for_pid(Some(child.id())).expect("create job object");
+        thread::sleep(Duration::from_millis(120));
+        assert!(child.try_wait().unwrap().is_none(), "child should still be running");
+        drop(job);
+        let mut exited = false;
+        for _ in 0..60 {
+            if child.try_wait().unwrap().is_some() {
+                exited = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        if !exited {
+            let _ = child.kill();
+        }
+        assert!(exited, "closing job object should terminate the process tree");
     }
 }

@@ -86,7 +86,7 @@ export function TopBar() {
   }
 
   const handleCloseProject = async () => {
-    const dirty = tabs.some((t) => t.kind === "file" && t.content !== t.savedContent);
+    const dirty = tabs.some((t) => t.kind === "file" && t.dirty);
     if (dirty || terminals.length > 0) {
       const ok = await confirmAction({
         title: "关闭当前项目？",

@@ -106,6 +106,7 @@ export const api = {
   ptyWrite: (id: string, data: string) => invoke<void>("pty_write", { id, data }),
   ptyResize: (id: string, cols: number, rows: number) => invoke<void>("pty_resize", { id, cols, rows }),
   ptyKill: (id: string) => invoke<void>("pty_kill", { id }),
+  ptyAck: (id: string, bytes: number) => invoke<void>("pty_ack", { id, bytes }),
 
   tscCheck: (root: string) => invoke<TsCheckResult>("tsc_check", { root }),
   tscCancel: () => invoke<void>("tsc_cancel"),

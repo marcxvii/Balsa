@@ -101,6 +101,7 @@ pub fn run() {
             pty::pty_write,
             pty::pty_resize,
             pty::pty_kill,
+            pty::pty_ack,
             tsc::tsc_check,
             tsc::tsc_cancel,
             webstorm::open_in_webstorm,

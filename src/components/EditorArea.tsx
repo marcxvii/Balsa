@@ -7,7 +7,7 @@ import { FileIcon } from "./FileIcon";
 
 function TabItem({ tab, active }: { tab: EditorTab; active: boolean }) {
   const activateTab = useApp((s) => s.activateTab);
-  const dirty = tab.kind === "file" && !tab.loading && !tab.error && tab.content !== tab.savedContent;
+  const dirty = tab.kind === "file" && !tab.loading && !tab.error && tab.dirty;
   return (
     <div
       className={`group relative flex h-full shrink-0 cursor-pointer items-center gap-1.5 border-r border-border pl-3 pr-1.5 text-[12.5px] ${
@@ -82,13 +82,12 @@ export function EditorArea() {
         </div>
       )}
       <div className="flex min-h-0 flex-1 flex-col">
-        {!active ? (
-          <EmptyEditor />
-        ) : active.kind === "diff" ? (
-          <DiffView key={active.id} tab={active} />
-        ) : (
-          <FileEditor key={active.id} tab={active} />
-        )}
+        {!active && <EmptyEditor />}
+        {active?.kind === "diff" && <DiffView key={active.id} tab={active} />}
+        <FileEditor
+          tab={active?.kind === "file" ? active : null}
+          detached={tabs.length === 0}
+        />
       </div>
     </div>
   );

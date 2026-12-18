@@ -71,7 +71,7 @@ cargo test --manifest-path src-tauri/Cargo.toml
   - 将同步阻塞的 Tauri 命令改为 `async` + `tokio::task::spawn_blocking`：`fs_ops.rs`（`list_dir`、`read_file`、`write_file`、`create_file`、`create_dir`、`rename_path`、`delete_path`、`list_files`）、`search.rs`（`search_text`、`replace_in_text`）、`scripts.rs`（`scan_packages`）、`pty.rs`（`pty_list_shells`、`pty_create`、`pty_kill`），以及 `tsc.rs` 内 `detect_umi`/`find_tsc`/`kill_pid_tree` 的同步阻塞调用
   - `search_text` 支持取消与任务版本号（新搜索取消旧搜索 `rg` 进程，防止过期结果覆盖）
   - 保存前磁盘版本校验与 BOM 保留：`write_file` 支持传入 `expected_mtime`（或校验磁盘变更），若磁盘文件已被外部 AI Agent 修改则拒绝静默覆盖并提示冲突；`read_file`/`write_file` 保留 UTF-8 BOM
-- [ ] **M2 · 编辑器复用与内存收口 + PTY 背压与 Job Object**：
+- [x] **M2 · 编辑器复用与内存收口 + PTY 背压与 Job Object**：
   - 复用 CodeMirror `EditorView`（切换标签不再销毁重建 DOM 与视图），保存/恢复每标签的滚动位置与选区
   - `cm.ts` 为 `editorCache` 增加 LRU 容量上限（如最多缓存 12–20 个非脏标签状态，严禁淘汰未保存脏标签）并限制 `history({ minDepth })` 深度
   - 解除编辑期高频写入 Zustand：不再每 140ms 把整份 `doc.toString()` 写入全局 `tabs` 数组（编辑态仅维护轻量的 `dirty` 标记，保存/切换预览/关闭前按需从 `EditorView` 读取全文），光标位置改为轻量局部/节流更新

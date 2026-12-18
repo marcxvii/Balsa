@@ -61,6 +61,7 @@ export interface EditorTab {
   title: string;
   content: string;
   savedContent: string;
+  dirty: boolean;
   mtime: number;
   editMode: boolean;
   preview: boolean;
