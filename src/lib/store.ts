@@ -77,6 +77,7 @@ export interface TerminalTabMeta {
   cwd: string;
   shellLabel: string;
   exited: boolean;
+  exitCode: number | null;
 }
 
 export interface ToastMsg {

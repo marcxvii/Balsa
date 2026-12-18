@@ -22,7 +22,7 @@ const FLUSH_INTERVAL_MS: u64 = 12;
 pub struct PtySession {
     pub master: Box<dyn MasterPty + Send>,
     pub writer: Box<dyn Write + Send>,
-    pub child: Box<dyn Child + Send + Sync>,
+    pub child: Arc<Mutex<Box<dyn Child + Send + Sync>>>,
     pub pid: Option<u32>,
     pub exited: Arc<AtomicBool>,
 }
@@ -257,11 +257,13 @@ pub fn pty_create(
 
     let exited = Arc::new(AtomicBool::new(false));
     let exited_reader = exited.clone();
+    let child_shared: Arc<Mutex<Box<dyn Child + Send + Sync>>> = Arc::new(Mutex::new(child));
+    let child_wait = child_shared.clone();
 
     let session = PtySession {
         master: pair.master,
         writer,
-        child,
+        child: child_shared,
         pid,
         exited: exited.clone(),
     };
@@ -329,7 +331,23 @@ pub fn pty_create(
                 }
                 if done {
                     exited_reader.store(true, Ordering::SeqCst);
-                    send_frame(&on_event, FRAME_EXIT, &[]);
+                    let mut code: Option<u32> = None;
+                    for _ in 0..80 {
+                        let status = child_wait
+                            .lock()
+                            .ok()
+                            .and_then(|mut c| c.try_wait().ok())
+                            .flatten();
+                        if let Some(st) = status {
+                            code = Some(st.exit_code());
+                            break;
+                        }
+                        thread::sleep(Duration::from_millis(25));
+                    }
+                    match code {
+                        Some(c) => send_frame(&on_event, FRAME_EXIT, &c.to_le_bytes()),
+                        None => send_frame(&on_event, FRAME_EXIT, &[]),
+                    }
                     break;
                 }
             }
@@ -409,7 +427,9 @@ fn kill_session(mut session: PtySession) {
     if let Some(pid) = session.pid {
         kill_tree_by_pid(pid);
     }
-    let _ = session.child.kill();
+    if let Ok(mut child) = session.child.lock() {
+        let _ = child.kill();
+    }
     // Dropping the session closes the PTY master, which ends the reader/flusher threads.
     drop(session);
 }

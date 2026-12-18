@@ -1,5 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { FitAddon } from "@xterm/addon-fit";
+import { SearchAddon } from "@xterm/addon-search";
 import { Terminal, type ITheme } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import type { PackageInfo, PtyInfo } from "../types";
@@ -98,18 +99,25 @@ function toBytes(buf: ArrayBuffer | Uint8Array | number[]): Uint8Array {
   return new Uint8Array(buf);
 }
 
+function parseExitCode(payload: Uint8Array): number | null {
+  if (payload.length < 4) return null;
+  return new DataView(payload.buffer, payload.byteOffset, 4).getUint32(0, true);
+}
+
 interface LiveTerminal {
   id: string;
   title: string;
   cwd: string;
   term: Terminal;
   fit: FitAddon;
+  search: SearchAddon;
   opened: boolean;
   el: HTMLElement | null;
   ready: Promise<void>;
   resolveReady: () => void;
   readyResolved: boolean;
   exited: boolean;
+  exitCode: number | null;
   disposed: boolean;
   pendingOut: Uint8Array[];
   resizeObs: ResizeObserver | null;
@@ -134,11 +142,11 @@ class TerminalManager {
     }
   }
 
-  private markExited(id: string): void {
+  private markExited(id: string, exitCode: number | null): void {
     const s = getState();
     if (!s.terminals.some((t) => t.id === id && !t.exited)) return;
     getState().patch({
-      terminals: s.terminals.map((t) => (t.id === id ? { ...t, exited: true } : t)),
+      terminals: s.terminals.map((t) => (t.id === id ? { ...t, exited: true, exitCode } : t)),
     });
   }
 
@@ -160,12 +168,20 @@ class TerminalManager {
       if (!live.opened) live.pendingOut.push(data);
       else live.term.write(data);
     } else if (tag === FRAME_EXIT) {
+      const code = parseExitCode(payload);
       live.exited = true;
+      live.exitCode = code;
       this.resolve(live);
-      const notice = new TextEncoder().encode("\r\n\x1b[90m[进程已退出]\x1b[0m\r\n");
+      const noticeText =
+        code == null
+          ? "\r\n\x1b[90m[进程已退出]\x1b[0m\r\n"
+          : code === 0
+            ? "\r\n\x1b[90m[进程已退出，退出码 0]\x1b[0m\r\n"
+            : `\r\n\x1b[31m[进程已退出，退出码 ${code}]\x1b[0m\r\n`;
+      const notice = new TextEncoder().encode(noticeText);
       if (!live.opened) live.pendingOut.push(notice);
       else live.term.write(notice);
-      this.markExited(live.id);
+      this.markExited(live.id, code);
     } else if (tag === FRAME_ERROR) {
       const msg = new TextDecoder().decode(payload);
       if (live.opened) live.term.write(`\r\n\x1b[31m[终端错误] ${msg}\x1b[0m\r\n`);
@@ -202,10 +218,28 @@ class TerminalManager {
       if ((ev.ctrlKey || ev.metaKey) && code === "KeyV") {
         navigator.clipboard
           .readText()
-          .then((text) => {
-            if (text && !live.disposed && !live.exited) term.paste(text);
+          .then(async (text) => {
+            if (!text || live.disposed || live.exited) return;
+            const lines = text.split(/\r\n|\r|\n/).length;
+            if (lines > 1 || text.length > 300) {
+              const preview = text.length > 300 ? `${text.slice(0, 300)}…` : text;
+              const ok = await getState().confirmAction({
+                title: "粘贴多行内容到终端？",
+                message: `剪贴板包含 ${lines} 行文本，粘贴到终端后可能立即逐行执行：\n\n${preview}`,
+                confirmLabel: "粘贴",
+                danger: false,
+              });
+              if (!ok || live.disposed || live.exited) return;
+            }
+            term.paste(text);
           })
           .catch(() => undefined);
+        return false;
+      }
+      if (ev.ctrlKey && !ev.shiftKey && !ev.altKey && code === "KeyF") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        window.dispatchEvent(new Event("balsa:terminal-find"));
         return false;
       }
       return true;
@@ -242,6 +276,8 @@ class TerminalManager {
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
+    const search = new SearchAddon();
+    term.loadAddon(search);
 
     let resolveReady!: () => void;
     const ready = new Promise<void>((resolve) => {
@@ -254,12 +290,14 @@ class TerminalManager {
       cwd,
       term,
       fit,
+      search,
       opened: false,
       el: null,
       ready,
       resolveReady,
       readyResolved: false,
       exited: false,
+      exitCode: null,
       disposed: false,
       pendingOut: [],
       resizeObs: null,
@@ -274,6 +312,7 @@ class TerminalManager {
       cwd,
       shellLabel: "",
       exited: false,
+      exitCode: null,
     };
     getState().patch({
       terminals: [...getState().terminals, meta],
@@ -317,7 +356,7 @@ class TerminalManager {
         live.exited = true;
         this.resolve(live);
         live.term.write(`\r\n\x1b[31m[终端启动失败] ${String(e)}\x1b[0m\r\n`);
-        this.markExited(id);
+        this.markExited(id, null);
       }
     })();
 
@@ -421,6 +460,28 @@ class TerminalManager {
     if (!live || live.disposed) return;
     live.term.clear();
     live.term.focus();
+  }
+
+  findNext(id: string, query: string, caseSensitive: boolean): boolean {
+    const live = this.lives.get(id);
+    if (!live || live.disposed || !query) return false;
+    return live.search.findNext(query, { caseSensitive });
+  }
+
+  findPrevious(id: string, query: string, caseSensitive: boolean): boolean {
+    const live = this.lives.get(id);
+    if (!live || live.disposed || !query) return false;
+    return live.search.findPrevious(query, { caseSensitive });
+  }
+
+  clearSearch(id: string): void {
+    const live = this.lives.get(id);
+    if (!live || live.disposed) return;
+    try {
+      live.search.clearDecorations();
+    } catch {
+      // ignore
+    }
   }
 
   disposeSession(id: string): void {

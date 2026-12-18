@@ -1,5 +1,15 @@
 import { useEffect, useRef, useState } from "react";
-import { Eraser, Loader2, Pencil, Plus, Terminal as TerminalIcon, X } from "lucide-react";
+import {
+  ChevronDown,
+  ChevronUp,
+  Eraser,
+  Loader2,
+  Pencil,
+  Plus,
+  Search,
+  Terminal as TerminalIcon,
+  X,
+} from "lucide-react";
 import { getState, useApp } from "../lib/store";
 import { terminalManager } from "../lib/terminals";
 
@@ -26,6 +36,11 @@ export function TerminalPanel() {
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [webglIds, setWebglIds] = useState<Set<string>>(new Set());
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState("");
+  const [findCase, setFindCase] = useState(false);
+  const [findMiss, setFindMiss] = useState(false);
+  const findInputRef = useRef<HTMLInputElement>(null);
   const justClosedRef = useRef(false);
 
   const visible = bottomVisible && bottomTab === "terminal";
@@ -33,6 +48,46 @@ export function TerminalPanel() {
   useEffect(() => {
     justClosedRef.current = false;
   }, [projectRoot]);
+
+  useEffect(() => {
+    if (!visible) {
+      setFindOpen(false);
+      return;
+    }
+    const onFind = () => {
+      if (getState().activeTerminalId) setFindOpen(true);
+    };
+    window.addEventListener("balsa:terminal-find", onFind);
+    return () => window.removeEventListener("balsa:terminal-find", onFind);
+  }, [visible]);
+
+  useEffect(() => {
+    if (!findOpen) return;
+    const t = window.setTimeout(() => {
+      findInputRef.current?.focus();
+      findInputRef.current?.select();
+    }, 0);
+    return () => window.clearTimeout(t);
+  }, [findOpen]);
+
+  const runFind = (q: string, cs: boolean, dir: "next" | "prev") => {
+    if (!activeId) return;
+    const found =
+      dir === "next"
+        ? terminalManager.findNext(activeId, q, cs)
+        : terminalManager.findPrevious(activeId, q, cs);
+    setFindMiss(q.length > 0 && !found);
+  };
+
+  const closeFind = () => {
+    setFindOpen(false);
+    setFindQuery("");
+    setFindMiss(false);
+    if (activeId) {
+      terminalManager.clearSearch(activeId);
+      terminalManager.focus(activeId);
+    }
+  };
 
   useEffect(() => {
     if (!visible || !projectRoot || justClosedRef.current) return;
@@ -86,7 +141,11 @@ export function TerminalPanel() {
                 }`}
                 onClick={() => terminalManager.activate(t.id)}
                 onDoubleClick={() => startRename(t.id, t.title)}
-                title={`${t.title}${t.shellLabel ? ` · ${t.shellLabel}` : ""}\n${t.cwd}${t.exited ? "\n进程已退出" : ""}`}
+                title={`${t.title}${t.shellLabel ? ` · ${t.shellLabel}` : ""}\n${t.cwd}${
+                  t.exited
+                    ? `\n进程已退出${t.exitCode != null ? `（退出码 ${t.exitCode}）` : ""}`
+                    : ""
+                }`}
               >
                 <TerminalIcon size={11} className={t.exited ? "shrink-0 text-muted" : "shrink-0 text-ok"} />
                 {renamingId === t.id ? (
@@ -106,7 +165,15 @@ export function TerminalPanel() {
                 ) : (
                   <span className={`max-w-[140px] truncate ${t.exited ? "opacity-60" : ""}`}>{t.title}</span>
                 )}
-                {t.exited && renamingId !== t.id && <span className="text-[10px] text-muted">已退出</span>}
+                {t.exited && renamingId !== t.id && (
+                  <span
+                    className={`text-[10px] ${
+                      t.exitCode != null && t.exitCode !== 0 ? "font-medium text-danger" : "text-muted"
+                    }`}
+                  >
+                    {t.exitCode != null ? `退出码 ${t.exitCode}` : "已退出"}
+                  </span>
+                )}
                 <button
                   className="icon-btn h-4 w-4 rounded"
                   title="关闭终端（结束进程树）"
@@ -147,6 +214,14 @@ export function TerminalPanel() {
             <Pencil size={12} />
           </button>
           <button
+            className={`icon-btn h-6 w-6 ${findOpen ? "bg-accent-bg text-accent" : ""}`}
+            title="在终端中查找 (Ctrl+F)"
+            disabled={!active}
+            onClick={() => (findOpen ? closeFind() : setFindOpen(true))}
+          >
+            <Search size={13} />
+          </button>
+          <button
             className="icon-btn h-6 w-6"
             title="清空当前终端屏幕"
             disabled={!active}
@@ -185,6 +260,70 @@ export function TerminalPanel() {
           </div>
         ) : (
           terminals.map((t) => <TerminalHost key={t.id} id={t.id} active={t.id === activeId} />)
+        )}
+        {findOpen && active && (
+          <div className="popover fade-in absolute right-3 top-2 z-20 flex items-center gap-1 px-1.5 py-1">
+            <input
+              ref={findInputRef}
+              className={`field h-6 w-[190px] px-2 font-mono text-[12px] ${
+                findMiss ? "border-danger" : ""
+              }`}
+              placeholder={findMiss ? "无匹配" : "在终端中查找…"}
+              value={findQuery}
+              spellCheck={false}
+              onChange={(e) => {
+                const v = e.target.value;
+                setFindQuery(v);
+                if (v) runFind(v, findCase, "next");
+                else {
+                  setFindMiss(false);
+                  if (activeId) terminalManager.clearSearch(activeId);
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  runFind(findQuery, findCase, e.shiftKey ? "prev" : "next");
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  closeFind();
+                }
+              }}
+            />
+            <button
+              className={`icon-btn h-5 w-5 text-[10px] font-semibold ${
+                findCase ? "bg-accent-bg text-accent" : ""
+              }`}
+              title="区分大小写"
+              onClick={() => {
+                const next = !findCase;
+                setFindCase(next);
+                if (findQuery) runFind(findQuery, next, "next");
+              }}
+            >
+              Aa
+            </button>
+            <button
+              className="icon-btn h-5 w-5"
+              title="上一个 (Shift+Enter)"
+              disabled={!findQuery}
+              onClick={() => runFind(findQuery, findCase, "prev")}
+            >
+              <ChevronUp size={13} />
+            </button>
+            <button
+              className="icon-btn h-5 w-5"
+              title="下一个 (Enter)"
+              disabled={!findQuery}
+              onClick={() => runFind(findQuery, findCase, "next")}
+            >
+              <ChevronDown size={13} />
+            </button>
+            <button className="icon-btn h-5 w-5" title="关闭 (Esc)" onClick={closeFind}>
+              <X size={12} />
+            </button>
+          </div>
         )}
       </div>
     </div>
