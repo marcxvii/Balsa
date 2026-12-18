@@ -86,17 +86,38 @@
 
 ```bash
 npm install
-npm run tauri dev      # 开发模式启动桌面应用 + Vite 热更新
-npm run tauri build    # 构建发布包（安装包输出到 src-tauri/target/release/bundle）
+npm run app:dev       # 开发模式：Vite 热更新 + 自动编译并启动桌面窗口
+npm run app:build     # 构建发布包：NSIS 安装包(.exe) + MSI + 绿色版 exe
 ```
+
+构建产物位置：
+
+- 安装包：`src-tauri/target/release/bundle/nsis/Balsa_<version>_x64-setup.exe`
+- MSI：`src-tauri/target/release/bundle/msi/Balsa_<version>_x64_en-US.msi`
+- 免安装可执行文件：`src-tauri/target/release/balsa.exe`
+
+### 日常开发：实时更新并测试
+
+`npm run app:dev` 同时负责两件事：
+
+- **前端实时更新**：启动 Vite 开发服务器（`http://localhost:1420`），修改 `src/` 下的 React / CSS 代码后窗口内立即热更新（HMR），不用重启
+- **Rust 自动重编**：修改 `src-tauri/` 下的 Rust 代码时，Tauri CLI 自动重新编译并重启调试窗口
+
+日常节奏：
+
+1. 写代码：保持 `npm run app:dev` 的终端开着，保存即生效
+2. 调试窗口（`src-tauri/target/debug/balsa.exe`）与已安装的正式版相互独立，随便折腾不影响日常使用
+3. 想更新日常使用的版本时，执行 `npm run app:build`，运行新生成的 `-setup.exe` 覆盖安装（最近项目、主题等本地配置保留）
 
 其他脚本：
 
 ```bash
 npm run typecheck      # 前端 TypeScript 类型检查
-npm run build          # 前端类型检查并打包
+npm run build          # 仅构建前端（tsc --noEmit && vite build）
 cargo test --manifest-path src-tauri/Cargo.toml   # 运行 Rust 单元测试
 ```
+
+> 说明：`scripts/run-tauri.mjs` 只是在调用 Tauri CLI 前把本机 `~/.local/mingw/mingw64/bin`（若存在）加入 `PATH`，以兼容 Windows GNU 工具链；其他机器上等价于直接运行 `npx tauri dev` / `npx tauri build`。
 
 ## 快捷键
 
