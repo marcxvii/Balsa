@@ -61,6 +61,7 @@ export interface EditorTab {
   savedContent: string;
   mtime: number;
   editMode: boolean;
+  preview: boolean;
   rev: number;
   loading: boolean;
   error: string | null;

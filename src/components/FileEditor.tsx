@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { openSearchPanel } from "@codemirror/search";
 import { Transaction } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { Hash, Loader2, Pencil, Save, Search, TriangleAlert, WrapText } from "lucide-react";
+import { Eye, FileCode2, Hash, Loader2, Pencil, Save, Search, TriangleAlert, WrapText } from "lucide-react";
 import {
   buildScriptGutter,
   createFileState,
@@ -32,6 +32,7 @@ import {
 import { getState, useApp, type EditorTab } from "../lib/store";
 import { terminalManager } from "../lib/terminals";
 import type { PackageInfo } from "../types";
+import { isMarkdownPath, MarkdownPreview } from "./MarkdownPreview";
 
 function jumpTo(view: EditorView, lineNo: number, column: number | null) {
   const line = Math.min(view.state.doc.lines, Math.max(1, lineNo));
@@ -70,6 +71,8 @@ export function FileEditor({ tab }: { tab: EditorTab }) {
   const setWordWrap = useApp((s) => s.setWordWrap);
   const tabId = tab.id;
   const path = tab.path;
+  const isMd = isMarkdownPath(path);
+  const preview = isMd && tab.preview;
   const indentLabel = useMemo(
     () => detectIndentation(tab.savedContent || tab.content).label,
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -111,7 +114,7 @@ export function FileEditor({ tab }: { tab: EditorTab }) {
 
   // Mount / unmount the CodeMirror view (once content is loaded).
   useEffect(() => {
-    if (tab.loading || tab.error) return;
+    if (tab.loading || tab.error || tab.preview) return;
     const host = hostRef.current;
     if (!host || viewRef.current) return;
     const cur = getState().tabs.find((t) => t.id === tabId);
@@ -159,19 +162,23 @@ export function FileEditor({ tab }: { tab: EditorTab }) {
       view.destroy();
       viewRef.current = null;
     };
-    // Only recreate the view when loading/error state flips for this tab.
+    // Only recreate the view when loading/error/preview state flips for this tab.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tabId, tab.loading, tab.error]);
+  }, [tabId, tab.loading, tab.error, tab.preview]);
 
   // Sync the dirty flag after saves / reloads replace savedContent.
   useEffect(() => {
+    if (tab.loading || tab.error) return;
     const view = viewRef.current;
-    if (!view || tab.loading || tab.error) return;
+    if (!view) {
+      if (tab.preview) setDirty(tab.content !== tab.savedContent);
+      return;
+    }
     if (!pendingSyncRef.current) {
       setDirty(view.state.doc.toString() !== tab.savedContent);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab.savedContent]);
+  }, [tab.savedContent, tab.content, tab.preview, tab.loading, tab.error]);
 
   // Status bar cursor position opens the go-to-line dialog.
   useEffect(() => {
@@ -258,11 +265,16 @@ export function FileEditor({ tab }: { tab: EditorTab }) {
 
   // Jump to a requested line/column.
   useEffect(() => {
+    if (tab.loading || tab.jumpLine == null) return;
+    if (tab.preview) {
+      getState().patchTab(tabId, { preview: false });
+      return;
+    }
     const view = viewRef.current;
-    if (!view || tab.loading || tab.jumpLine == null) return;
+    if (!view) return;
     jumpTo(view, tab.jumpLine, tab.jumpColumn);
     getState().patchTab(tabId, { jumpLine: null, jumpColumn: null });
-  }, [tab.jumpSeq, tab.jumpLine, tab.jumpColumn, tab.loading, tabId]);
+  }, [tab.jumpSeq, tab.jumpLine, tab.jumpColumn, tab.loading, tabId, tab.preview]);
 
   const exitEditMode = async () => {
     flushContent();
@@ -294,12 +306,31 @@ export function FileEditor({ tab }: { tab: EditorTab }) {
     else toggleEditMode(tabId);
   };
 
+  const togglePreview = () => {
+    const cur = getState().tabs.find((t) => t.id === tabId);
+    if (!cur || cur.loading || cur.error) return;
+    if (!cur.preview) {
+      flushContent();
+      setGotoOpen(false);
+      getState().patchTab(tabId, { preview: true });
+    } else {
+      getState().patchTab(tabId, { preview: false });
+    }
+  };
+
+  const enterEdit = () => {
+    const cur = getState().tabs.find((t) => t.id === tabId);
+    if (!cur || cur.loading || cur.error) return;
+    if (cur.preview) getState().patchTab(tabId, { preview: false });
+    if (!cur.editMode) toggleEditMode(tabId);
+  };
+
   useEffect(() => {
     const onToggle = () => {
       const cur = getState().tabs.find((t) => t.id === tabId);
       if (!cur || cur.kind !== "file" || cur.loading || cur.error) return;
       if (cur.editMode) void exitEditMode();
-      else toggleEditMode(tabId);
+      else enterEdit();
     };
     window.addEventListener("balsa:toggle-edit", onToggle);
     return () => window.removeEventListener("balsa:toggle-edit", onToggle);
@@ -375,6 +406,8 @@ export function FileEditor({ tab }: { tab: EditorTab }) {
             </div>
           </div>
         </div>
+      ) : preview ? (
+        <MarkdownPreview path={path} content={tab.content} />
       ) : (
         <div className="relative min-h-0 flex-1 overflow-hidden">
           <div ref={hostRef} className="absolute inset-0 overflow-hidden" />
@@ -447,10 +480,21 @@ export function FileEditor({ tab }: { tab: EditorTab }) {
           </>
         )}
         <span className="ml-auto flex shrink-0 items-center gap-1.5">
+          {isMd && !tab.loading && !tab.error && (
+            <button
+              className={`btn btn-xs ${preview ? "text-accent" : ""}`}
+              onClick={togglePreview}
+              aria-pressed={preview}
+              title={preview ? "返回 Markdown 源码" : "预览渲染后的 Markdown"}
+            >
+              {preview ? <FileCode2 size={11} /> : <Eye size={11} />}
+              {preview ? "源码" : "预览"}
+            </button>
+          )}
           <button
             className={`icon-btn h-5 w-5 ${wordWrap ? "text-accent" : ""}`}
             onClick={() => setWordWrap(!wordWrap)}
-            disabled={tab.loading || !!tab.error}
+            disabled={tab.loading || !!tab.error || preview}
             aria-pressed={wordWrap}
             title={`自动换行 (Alt+Z)：${wordWrap ? "已开启" : "已关闭"}`}
           >
@@ -462,7 +506,7 @@ export function FileEditor({ tab }: { tab: EditorTab }) {
               const view = viewRef.current;
               if (view) openSearchPanel(view);
             }}
-            disabled={tab.loading || !!tab.error}
+            disabled={tab.loading || !!tab.error || preview}
             title="查找 / 替换 (Ctrl+F)"
           >
             <Search size={12} />
@@ -470,7 +514,7 @@ export function FileEditor({ tab }: { tab: EditorTab }) {
           <button
             className="icon-btn h-5 w-5"
             onClick={openGotoLine}
-            disabled={tab.loading || !!tab.error}
+            disabled={tab.loading || !!tab.error || preview}
             title="跳转到行 (Ctrl+G)"
           >
             <Hash size={12} />
@@ -478,7 +522,7 @@ export function FileEditor({ tab }: { tab: EditorTab }) {
           {!tab.editMode ? (
             <button
               className="btn btn-xs"
-              onClick={() => toggleEditMode(tabId)}
+              onClick={enterEdit}
               disabled={tab.loading || !!tab.error}
               title="切换到编辑模式 (Ctrl+E)"
             >
