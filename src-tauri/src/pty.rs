@@ -422,7 +422,7 @@ fn kill_tree_by_pid(pid: u32) {
     }
 }
 
-fn kill_session(mut session: PtySession) {
+fn kill_session(session: PtySession) {
     session.exited.store(true, Ordering::SeqCst);
     if let Some(pid) = session.pid {
         kill_tree_by_pid(pid);
