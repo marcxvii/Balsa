@@ -32,10 +32,13 @@ import {
   Compartment,
   EditorState,
   RangeSetBuilder,
+  StateEffect,
+  StateField,
   type Extension,
 } from "@codemirror/state";
 import {
   crosshairCursor,
+  Decoration,
   drawSelection,
   dropCursor,
   EditorView,
@@ -47,6 +50,7 @@ import {
   keymap,
   lineNumbers,
   rectangularSelection,
+  type DecorationSet,
   type KeyBinding,
 } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
@@ -54,6 +58,40 @@ import type { Diagnostic, DiffResult, PackageScript } from "../types";
 
 export const readOnlyCompartment = new Compartment();
 export const scriptGutterCompartment = new Compartment();
+
+const flashLineEffect = StateEffect.define<number | null>();
+
+const flashLineField = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(deco, tr) {
+    for (const e of tr.effects) {
+      if (!e.is(flashLineEffect)) continue;
+      if (e.value == null) return Decoration.none;
+      const doc = tr.state.doc;
+      const line = doc.line(Math.min(doc.lines, Math.max(1, e.value)));
+      return Decoration.set([Decoration.line({ class: "cm-flash-line" }).range(line.from)]);
+    }
+    return deco;
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
+
+const flashTimers = new WeakMap<EditorView, number>();
+
+export function flashLines(view: EditorView, lineNo: number, durationMs = 1300): void {
+  const prev = flashTimers.get(view);
+  if (prev != null) window.clearTimeout(prev);
+  view.dispatch({ effects: flashLineEffect.of(lineNo) });
+  const timer = window.setTimeout(() => {
+    flashTimers.delete(view);
+    try {
+      view.dispatch({ effects: flashLineEffect.of(null) });
+    } catch {
+      // view was destroyed
+    }
+  }, durationMs);
+  flashTimers.set(view, timer);
+}
 
 export function readOnlyExtension(editable: boolean): Extension {
   return [EditorState.readOnly.of(!editable), EditorView.editable.of(editable)];
@@ -100,6 +138,7 @@ const baseEditorTheme = EditorView.theme({
   },
   ".cm-lineNumbers .cm-gutterElement": { padding: "0 10px 0 14px", minWidth: "46px" },
   ".cm-activeLine": { backgroundColor: "var(--bg-line-highlight)" },
+  ".cm-flash-line": { backgroundColor: "var(--flash-line-bg) !important" },
   ".cm-activeLineGutter": { backgroundColor: "var(--bg-line-highlight)", color: "var(--text-secondary)" },
   ".cm-selectionBackground, &.cm-focused .cm-selectionBackground, ::selection": {
     backgroundColor: "var(--selection-bg)",
@@ -349,6 +388,7 @@ export function createFileState(opts: {
       indentUnit.of("  "),
       syntaxHighlighting(highlightStyle),
       baseEditorTheme,
+      flashLineField,
       lintGutter(),
       search({ top: true }),
       EditorState.phrases.of(zhPhrases),

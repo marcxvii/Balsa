@@ -38,6 +38,8 @@ export function ProblemsPanel() {
   const tsError = useApp((s) => s.tsError);
   const projectRoot = useApp((s) => s.projectRoot);
   const [filter, setFilter] = useState("");
+  const [showErrors, setShowErrors] = useState(true);
+  const [showWarnings, setShowWarnings] = useState(true);
   const [showRaw, setShowRaw] = useState(false);
 
   const diagnostics = tsResult?.diagnostics ?? [];
@@ -48,6 +50,8 @@ export function ProblemsPanel() {
     const needle = filter.trim().toLowerCase();
     const map = new Map<string, Diagnostic[]>();
     for (const d of diagnostics) {
+      const isError = d.severity === "error";
+      if (isError ? !showErrors : !showWarnings) continue;
       if (
         needle &&
         !d.file.toLowerCase().includes(needle) &&
@@ -61,7 +65,7 @@ export function ProblemsPanel() {
       map.set(d.file, list);
     }
     return Array.from(map.entries()).map(([file, list]) => ({ file, list }));
-  }, [diagnostics, filter]);
+  }, [diagnostics, filter, showErrors, showWarnings]);
 
   const umi = tsResult?.umi;
   const showUmiBanner = !!umi?.is_umi && !umi.has_src_umi && !!umi.setup_command;
@@ -186,14 +190,28 @@ export function ProblemsPanel() {
               spellCheck={false}
             />
             <div className="mt-2 space-y-1 text-[11px] text-muted">
-              <div className="flex items-center gap-1.5">
-                <span className="h-2 w-2 rounded-full bg-danger" />
+              <button
+                className={`flex w-full items-center gap-1.5 rounded px-1 py-0.5 text-left hover:bg-hover ${
+                  showErrors ? "text-primary" : "opacity-45"
+                }`}
+                onClick={() => setShowErrors((v) => !v)}
+                title={showErrors ? "点击隐藏错误" : "点击显示错误"}
+              >
+                <span className={`h-2 w-2 rounded-full ${showErrors ? "bg-danger" : "bg-border-strong"}`} />
                 错误 {errors}
-              </div>
-              <div className="flex items-center gap-1.5">
-                <span className="h-2 w-2 rounded-full bg-warn" />
+                <span className="ml-auto text-[10px]">{showErrors ? "显示" : "隐藏"}</span>
+              </button>
+              <button
+                className={`flex w-full items-center gap-1.5 rounded px-1 py-0.5 text-left hover:bg-hover ${
+                  showWarnings ? "text-primary" : "opacity-45"
+                }`}
+                onClick={() => setShowWarnings((v) => !v)}
+                title={showWarnings ? "点击隐藏警告" : "点击显示警告"}
+              >
+                <span className={`h-2 w-2 rounded-full ${showWarnings ? "bg-warn" : "bg-border-strong"}`} />
                 警告 {warnings}
-              </div>
+                <span className="ml-auto text-[10px]">{showWarnings ? "显示" : "隐藏"}</span>
+              </button>
               <div className="pt-1 text-[10.5px]">显示 {groups.reduce((n, g) => n + g.list.length, 0)} 条</div>
             </div>
           </div>
@@ -218,7 +236,9 @@ export function ProblemsPanel() {
               {projectRoot ? "没有可显示的问题" : "请先打开项目"}
             </div>
           ) : groups.length === 0 ? (
-            <div className="px-3 py-3 text-[12px] text-muted">没有匹配过滤条件的问题</div>
+            <div className="px-3 py-3 text-[12px] text-muted">
+              {diagnostics.length > 0 ? "没有符合当前筛选条件的问题" : "没有可显示的问题"}
+            </div>
           ) : (
             groups.map(({ file, list }) => (
               <div key={file} className="border-b border-border last:border-b-0">

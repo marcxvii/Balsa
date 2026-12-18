@@ -61,6 +61,7 @@
   --bg-active: #232c3d;
   --bg-input: #0c1017;
   --bg-line-highlight: rgba(122, 162, 247, 0.065);
+  --flash-line-bg: rgba(122, 162, 247, 0.22);
   --border-color: #202838;
   --border-strong: #2f3a4f;
   --text-primary: #d7dce5;
@@ -113,6 +114,7 @@
   --bg-active: #e4e2fa;
   --bg-input: #ffffff;
   --bg-line-highlight: rgba(108, 92, 231, 0.055);
+  --flash-line-bg: rgba(108, 92, 231, 0.2);
   --border-color: #e3e5ea;
   --border-strong: #cfd3dc;
   --text-primary: #1f2328;
@@ -167,6 +169,7 @@
   --bg-active: #e5dfd2;
   --bg-input: #fcfaf7;
   --bg-line-highlight: rgba(205, 111, 71, 0.065);
+  --flash-line-bg: rgba(205, 111, 71, 0.22);
   --border-color: #ddd5c5;
   --border-strong: #c8beab;
   --text-primary: #1a1a1a;

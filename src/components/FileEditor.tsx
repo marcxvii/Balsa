@@ -7,6 +7,7 @@ import {
   buildScriptGutter,
   createFileState,
   diagnosticsTransaction,
+  flashLines,
   getCachedEditorState,
   readOnlyCompartment,
   readOnlyExtension,
@@ -37,6 +38,7 @@ function jumpTo(view: EditorView, lineNo: number, column: number | null) {
     selection: { anchor: pos },
     effects: EditorView.scrollIntoView(pos, { y: "center" }),
   });
+  flashLines(view, line);
   view.focus();
 }
 
