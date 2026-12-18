@@ -1,5 +1,27 @@
 @import "tailwindcss";
 
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  src: url("./assets/fonts/jetbrains-mono-latin.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Space Grotesk";
+  font-style: normal;
+  font-weight: 300 700;
+  font-display: swap;
+  src: url("./assets/fonts/space-grotesk-latin.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Source Serif 4";
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  src: url("./assets/fonts/source-serif-4-latin.woff2") format("woff2");
+}
+
 @theme inline {
   --color-app: var(--bg-app);
   --color-panel: var(--bg-panel);
@@ -29,6 +51,8 @@
 :root,
 [data-theme="dark"] {
   color-scheme: dark;
+  --font-ui: "Segoe UI", system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-display: var(--font-ui);
   --bg-app: #0b0e14;
   --bg-panel: #10141c;
   --bg-editor: #0d1117;
@@ -69,6 +93,14 @@
   --diff-del-bg: rgba(247, 118, 142, 0.12);
   --diff-add-strong: rgba(127, 216, 143, 0.3);
   --diff-del-strong: rgba(247, 118, 142, 0.32);
+  --graph-1: #6b9bff;
+  --graph-2: #7fd88f;
+  --graph-3: #e0af68;
+  --graph-4: #f7768e;
+  --graph-5: #bb9af7;
+  --graph-6: #7dcfff;
+  --graph-7: #ff9e64;
+  --graph-8: #9ece6a;
 }
 
 [data-theme="light"] {
@@ -113,6 +145,124 @@
   --diff-del-bg: rgba(209, 36, 59, 0.11);
   --diff-add-strong: rgba(26, 138, 74, 0.32);
   --diff-del-strong: rgba(209, 36, 59, 0.3);
+  --graph-1: #4f6fe0;
+  --graph-2: #2f8f57;
+  --graph-3: #b07a00;
+  --graph-4: #c9344f;
+  --graph-5: #8250df;
+  --graph-6: #0b7fa8;
+  --graph-7: #c25a00;
+  --graph-8: #3f8a2e;
+}
+
+[data-theme="claude"] {
+  color-scheme: light;
+  --font-ui: "Styrene B", "Styrene A", "Space Grotesk", "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+  --font-display: "Tiempos Text", "Tiempos", "Source Serif 4", "Songti SC", "STSong", Georgia, serif;
+  --bg-app: #efeae0;
+  --bg-panel: #f4f0e7;
+  --bg-editor: #faf8f5;
+  --bg-elev: #fcfaf7;
+  --bg-hover: #e9e3d6;
+  --bg-active: #e5dfd2;
+  --bg-input: #fcfaf7;
+  --bg-line-highlight: rgba(205, 111, 71, 0.065);
+  --border-color: #ddd5c5;
+  --border-strong: #c8beab;
+  --text-primary: #1a1a1a;
+  --text-secondary: #4a4543;
+  --text-muted: #857c70;
+  --accent: #cd6f47;
+  --accent-hover: #b65c38;
+  --accent-bg: rgba(205, 111, 71, 0.13);
+  --danger: #b4453a;
+  --danger-bg: rgba(180, 69, 58, 0.1);
+  --warn: #946522;
+  --warn-bg: rgba(148, 101, 34, 0.12);
+  --ok: #4f7254;
+  --ok-bg: rgba(107, 138, 111, 0.16);
+  --info: #5f7f74;
+  --selection-bg: rgba(205, 111, 71, 0.22);
+  --shadow: 0 12px 32px rgba(60, 45, 30, 0.14);
+  --syn-keyword: #b14d2e;
+  --syn-string: #55744f;
+  --syn-number: #966223;
+  --syn-comment: #8b8276;
+  --syn-variable: #2b2724;
+  --syn-function: #8a4c2f;
+  --syn-property: #6e5a48;
+  --syn-type: #557562;
+  --syn-tag: #b0452a;
+  --syn-punct: #6f675c;
+  --syn-meta: #966223;
+  --diff-add-bg: rgba(107, 138, 111, 0.16);
+  --diff-del-bg: rgba(180, 69, 58, 0.11);
+  --diff-add-strong: rgba(107, 138, 111, 0.34);
+  --diff-del-strong: rgba(180, 69, 58, 0.26);
+  --graph-1: #cd6f47;
+  --graph-2: #6b8a6f;
+  --graph-3: #c9954f;
+  --graph-4: #a8524a;
+  --graph-5: #8f6f5a;
+  --graph-6: #5f7f74;
+  --graph-7: #d4a27f;
+  --graph-8: #4f7254;
+}
+
+/* Claude 主题：顶栏 / 侧栏 / 状态栏使用暖炭黑外框，编辑区保持纸感米白 */
+[data-theme="claude"] .chrome-surface {
+  --bg-app: #24211e;
+  --bg-panel: #2b2724;
+  --bg-elev: #36312c;
+  --bg-hover: rgba(250, 245, 236, 0.07);
+  --bg-active: rgba(217, 119, 87, 0.2);
+  --bg-input: rgba(250, 245, 236, 0.07);
+  --border-color: rgba(250, 245, 236, 0.1);
+  --border-strong: rgba(250, 245, 236, 0.2);
+  --text-primary: #f3eee5;
+  --text-secondary: #cec5b7;
+  --text-muted: #999080;
+  --accent: #e68f70;
+  --accent-hover: #f0a184;
+  --accent-bg: rgba(217, 119, 87, 0.22);
+  --danger: #f08a76;
+  --danger-bg: rgba(240, 138, 118, 0.16);
+  --warn: #e0b070;
+  --warn-bg: rgba(224, 176, 112, 0.16);
+  --ok: #9dc09a;
+  --ok-bg: rgba(157, 192, 154, 0.16);
+  --info: #a9c3b0;
+  --selection-bg: rgba(217, 119, 87, 0.3);
+  --shadow: 0 16px 44px rgba(15, 12, 9, 0.42);
+}
+
+[data-theme="claude"] .popover {
+  border-radius: 14px;
+}
+[data-theme="claude"] .btn {
+  border-radius: 8px;
+}
+[data-theme="claude"] .field {
+  border-radius: 9px;
+}
+[data-theme="claude"] .icon-btn {
+  border-radius: 8px;
+}
+[data-theme="claude"] .rounded-xl {
+  border-radius: 16px;
+}
+[data-theme="claude"] .rounded-lg {
+  border-radius: 12px;
+}
+[data-theme="claude"] h1,
+[data-theme="claude"] h2,
+[data-theme="claude"] h3 {
+  font-family: var(--font-display);
+  letter-spacing: -0.01em;
+}
+[data-theme="claude"] .badge {
+  font-family: var(--font-mono);
+  letter-spacing: 0.02em;
 }
 
 html,
@@ -127,7 +277,7 @@ body {
   overflow: hidden;
   background: var(--bg-app);
   color: var(--text-primary);
-  font-family: var(--font-sans);
+  font-family: var(--font-ui);
   font-size: 13px;
   -webkit-font-smoothing: antialiased;
 }

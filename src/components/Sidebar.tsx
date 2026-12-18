@@ -21,7 +21,7 @@ export function Sidebar() {
   return (
     <>
       <aside
-        className="flex min-w-0 shrink-0 flex-col border-r border-border bg-panel select-none"
+        className="chrome-surface flex min-w-0 shrink-0 flex-col border-r border-border bg-panel select-none"
         style={{ width }}
       >
         {view !== "git" && (

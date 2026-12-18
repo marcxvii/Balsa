@@ -3,40 +3,39 @@ import { FitAddon } from "@xterm/addon-fit";
 import { Terminal, type ITheme } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import type { PackageInfo, PtyInfo } from "../types";
-import { getState, type TerminalTabMeta } from "./store";
+import { getState, type TerminalTabMeta, type Theme } from "./store";
 
 const FRAME_DATA = 0;
 const FRAME_EXIT = 1;
 const FRAME_ERROR = 2;
 const SCROLLBACK_LINES = 4000;
+const TERMINAL_FONT = '"JetBrains Mono", "Cascadia Mono", Consolas, "Courier New", monospace';
 
-function terminalTheme(theme: "dark" | "light"): ITheme {
-  if (theme === "light") {
-    return {
-      background: "#ffffff",
-      foreground: "#24292f",
-      cursor: "#2563eb",
-      cursorAccent: "#ffffff",
-      selectionBackground: "rgba(37, 99, 235, 0.22)",
-      black: "#24292f",
-      red: "#cf222e",
-      green: "#116329",
-      yellow: "#9a6700",
-      blue: "#0969da",
-      magenta: "#8250df",
-      cyan: "#1b7c83",
-      white: "#6e7781",
-      brightBlack: "#57606a",
-      brightRed: "#a40e26",
-      brightGreen: "#1a7f37",
-      brightYellow: "#7d4e00",
-      brightBlue: "#218bff",
-      brightMagenta: "#a475f9",
-      brightCyan: "#3192aa",
-      brightWhite: "#8c959f",
-    };
-  }
-  return {
+const TERMINAL_THEMES: Record<Theme, ITheme> = {
+  light: {
+    background: "#ffffff",
+    foreground: "#24292f",
+    cursor: "#2563eb",
+    cursorAccent: "#ffffff",
+    selectionBackground: "rgba(37, 99, 235, 0.22)",
+    black: "#24292f",
+    red: "#cf222e",
+    green: "#116329",
+    yellow: "#9a6700",
+    blue: "#0969da",
+    magenta: "#8250df",
+    cyan: "#1b7c83",
+    white: "#6e7781",
+    brightBlack: "#57606a",
+    brightRed: "#a40e26",
+    brightGreen: "#1a7f37",
+    brightYellow: "#7d4e00",
+    brightBlue: "#218bff",
+    brightMagenta: "#a475f9",
+    brightCyan: "#3192aa",
+    brightWhite: "#8c959f",
+  },
+  dark: {
     background: "#0d1117",
     foreground: "#d7dce5",
     cursor: "#7aa2f7",
@@ -58,7 +57,34 @@ function terminalTheme(theme: "dark" | "light"): ITheme {
     brightMagenta: "#d0aaff",
     brightCyan: "#9be2ff",
     brightWhite: "#ffffff",
-  };
+  },
+  claude: {
+    background: "#faf8f5",
+    foreground: "#2b2724",
+    cursor: "#cd6f47",
+    cursorAccent: "#faf8f5",
+    selectionBackground: "rgba(205, 111, 71, 0.24)",
+    black: "#2b2724",
+    red: "#b4453a",
+    green: "#55775a",
+    yellow: "#946522",
+    blue: "#5b7480",
+    magenta: "#96596a",
+    cyan: "#5f8076",
+    white: "#8a8276",
+    brightBlack: "#857d73",
+    brightRed: "#9b372d",
+    brightGreen: "#426349",
+    brightYellow: "#7c5419",
+    brightBlue: "#46606d",
+    brightMagenta: "#814656",
+    brightCyan: "#4c6e63",
+    brightWhite: "#6e665c",
+  },
+};
+
+function terminalTheme(theme: Theme): ITheme {
+  return TERMINAL_THEMES[theme];
 }
 
 function quoteArg(value: string): string {
@@ -94,9 +120,9 @@ interface LiveTerminal {
 class TerminalManager {
   private lives = new Map<string, LiveTerminal>();
   private seq = 0;
-  private theme: "dark" | "light" = "dark";
+  private theme: Theme = "claude";
 
-  setTheme(theme: "dark" | "light"): void {
+  setTheme(theme: Theme): void {
     this.theme = theme;
     for (const live of this.lives.values()) {
       if (live.disposed) continue;
@@ -205,7 +231,7 @@ class TerminalManager {
     const term = new Terminal({
       allowProposedApi: true,
       cursorBlink: false,
-      fontFamily: '"Cascadia Mono", "JetBrains Mono", Consolas, "Courier New", monospace',
+      fontFamily: TERMINAL_FONT,
       fontSize: 13,
       lineHeight: 1.25,
       scrollback: SCROLLBACK_LINES,

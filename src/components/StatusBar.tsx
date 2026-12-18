@@ -39,7 +39,7 @@ export function StatusBar() {
     : "点击运行 TypeScript 检查";
 
   return (
-    <footer className="flex h-[24px] shrink-0 items-center gap-3 border-t border-border bg-panel px-2.5 text-[11px] text-muted select-none">
+    <footer className="chrome-surface flex h-[24px] shrink-0 items-center gap-3 border-t border-border bg-panel px-2.5 text-[11px] text-muted select-none">
       <span className="min-w-0 max-w-[38%] truncate font-mono" title={projectRoot ?? ""}>
         {projectRoot ?? ""}
       </span>

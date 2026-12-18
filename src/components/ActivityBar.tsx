@@ -47,7 +47,7 @@ export function ActivityBar() {
   };
 
   return (
-    <nav className="flex w-[42px] shrink-0 flex-col items-center gap-0.5 border-r border-border bg-panel py-1.5">
+    <nav className="chrome-surface flex w-[42px] shrink-0 flex-col items-center gap-0.5 border-r border-border bg-panel py-1.5">
       {ITEMS.map((item) => {
         const Icon = item.icon;
         const active = !sidebarHidden && sidebarView === item.view;

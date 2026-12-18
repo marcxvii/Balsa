@@ -10,8 +10,6 @@ import {
   GitBranch,
   GitCommitVertical,
   Loader2,
-  Moon,
-  Sun,
   Terminal,
   Upload,
   X,
@@ -29,6 +27,7 @@ import {
 import { closeProject, openProject } from "../lib/projectActions";
 import { useApp } from "../lib/store";
 import { BranchMenu } from "./BranchMenu";
+import { ThemeMenu } from "./ThemeMenu";
 import { pickProjectFolder } from "./Welcome";
 
 const isWindows = typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent);
@@ -55,8 +54,6 @@ export function TopBar() {
   const gitStatus = useApp((s) => s.gitStatus);
   const gitBusy = useApp((s) => s.gitBusy);
   const branchMenuOpen = useApp((s) => s.branchMenuOpen);
-  const theme = useApp((s) => s.theme);
-  const setTheme = useApp((s) => s.setTheme);
   const bottomVisible = useApp((s) => s.bottomVisible);
   const bottomTab = useApp((s) => s.bottomTab);
   const tabs = useApp((s) => s.tabs);
@@ -99,7 +96,7 @@ export function TopBar() {
   };
 
   return (
-    <header className="relative z-30 flex h-[40px] shrink-0 items-center gap-1.5 border-b border-border bg-panel px-2">
+    <header className="chrome-surface relative z-30 flex h-[40px] shrink-0 items-center gap-1.5 border-b border-border bg-panel px-2">
       {/* Project switcher */}
       <div className="relative flex items-center">
         <button
@@ -284,13 +281,7 @@ export function TopBar() {
         >
           <Terminal size={15} />
         </button>
-        <button
-          className="icon-btn"
-          title={theme === "dark" ? "切换到浅色主题" : "切换到深色主题"}
-          onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
-        >
-          {theme === "dark" ? <Sun size={15} /> : <Moon size={15} />}
-        </button>
+        <ThemeMenu />
       </div>
     </header>
   );

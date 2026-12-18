@@ -51,7 +51,7 @@ function EmptyEditor() {
     <div className="flex flex-1 flex-col items-center justify-center gap-3 bg-editor text-muted select-none">
       <div
         className="flex h-14 w-14 items-center justify-center rounded-2xl text-[26px] font-bold text-white opacity-90"
-        style={{ background: "linear-gradient(135deg, #4f8cff 0%, #22b8cf 100%)" }}
+        style={{ background: "linear-gradient(135deg, var(--accent) 0%, var(--accent-hover) 100%)" }}
       >
         B
       </div>

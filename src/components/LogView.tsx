@@ -28,7 +28,16 @@ const ROW_H = 34;
 const CY = ROW_H / 2;
 const LANE_GAP = 12;
 const X0 = 10;
-const PALETTE = ["#6b9bff", "#7fd88f", "#e0af68", "#f7768e", "#bb9af7", "#7dcfff", "#ff9e64", "#9ece6a"];
+const PALETTE = [
+  "var(--graph-1)",
+  "var(--graph-2)",
+  "var(--graph-3)",
+  "var(--graph-4)",
+  "var(--graph-5)",
+  "var(--graph-6)",
+  "var(--graph-7)",
+  "var(--graph-8)",
+];
 
 const xOf = (lane: number) => X0 + lane * LANE_GAP;
 

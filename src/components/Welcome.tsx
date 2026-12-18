@@ -1,8 +1,9 @@
 import { useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { Clock, FolderGit2, FolderOpen, Moon, Sun, X } from "lucide-react";
+import { Clock, FolderGit2, FolderOpen, X } from "lucide-react";
 import { openProject } from "../lib/projectActions";
 import { useApp } from "../lib/store";
+import { ThemeMenu } from "./ThemeMenu";
 
 export async function pickProjectFolder(): Promise<void> {
   try {
@@ -18,8 +19,6 @@ export async function pickProjectFolder(): Promise<void> {
 export function Welcome() {
   const recent = useApp((s) => s.recentProjects);
   const removeRecent = useApp((s) => s.removeRecent);
-  const theme = useApp((s) => s.theme);
-  const setTheme = useApp((s) => s.setTheme);
   const [pathInput, setPathInput] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -33,21 +32,15 @@ export function Welcome() {
 
   return (
     <div className="relative h-full w-full overflow-auto bg-app text-primary">
-      <button
-        className="icon-btn absolute right-4 top-4"
-        title={theme === "dark" ? "切换到浅色主题" : "切换到深色主题"}
-        onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
-      >
-        {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
-      </button>
+      <ThemeMenu className="absolute right-4 top-4" />
 
       <div className="mx-auto flex min-h-full max-w-[680px] flex-col justify-center px-6 py-12">
         <div className="flex items-center gap-4">
           <div
             className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl text-[28px] font-bold text-white"
             style={{
-              background: "linear-gradient(135deg, #4f8cff 0%, #22b8cf 100%)",
-              boxShadow: "0 10px 30px rgba(79, 140, 255, 0.35)",
+              background: "linear-gradient(135deg, var(--accent) 0%, var(--accent-hover) 100%)",
+              boxShadow: "0 10px 30px color-mix(in srgb, var(--accent) 35%, transparent)",
             }}
           >
             B

@@ -16,7 +16,12 @@ import type {
 
 export type SidebarView = "files" | "search" | "git" | "scripts";
 export type BottomTab = "terminal" | "problems" | "output" | "log";
-export type Theme = "dark" | "light";
+export const THEMES = [
+  { id: "claude", label: "Claude", hint: "暖米纸质 · 陶土橙" },
+  { id: "light", label: "浅色", hint: "清爽高亮" },
+  { id: "dark", label: "深色", hint: "低光深色" },
+] as const;
+export type Theme = (typeof THEMES)[number]["id"];
 export type PullMode = "merge" | "rebase";
 
 export interface PushDialogState {
@@ -136,11 +141,11 @@ function saveJson(key: string, value: unknown) {
 function loadTheme(): Theme {
   try {
     const t = localStorage.getItem("balsa.theme");
-    if (t === "light" || t === "dark") return t;
+    if (THEMES.some((item) => item.id === t)) return t as Theme;
   } catch {
     // ignore
   }
-  return "dark";
+  return "claude";
 }
 
 const layout = loadJson("balsa.layout", { sidebarWidth: 280, bottomHeight: 230, bottomVisible: true });

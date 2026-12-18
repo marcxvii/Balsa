@@ -101,7 +101,7 @@ const baseEditorTheme = EditorView.theme({
     color: "var(--text-primary)",
     border: "1px solid var(--border-color)",
     borderRadius: "8px",
-    boxShadow: "0 10px 30px rgba(0, 0, 0, 0.35)",
+    boxShadow: "var(--shadow)",
     overflow: "hidden",
   },
   ".cm-tooltip-lint": { padding: "6px 10px", maxWidth: "620px" },
