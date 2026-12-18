@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 
 use crate::util::{decode_output, hide_console_tokio, is_binary, normalize_rel, rel_to_abs};
@@ -359,7 +359,7 @@ async fn status_details(root: &Path) -> Result<GitStatus, String> {
     }
     let out = run_git(
         root,
-        &sv(&["status", "--porcelain=v2", "--branch", "-z"]),
+        &sv(&["--no-optional-locks", "status", "--porcelain=v2", "--branch", "-z"]),
     )
     .await?;
     if !out.success {
@@ -468,12 +468,30 @@ fn literal_pathspec(p: &str) -> String {
     format!(":(literal){}", normalize_rel(p))
 }
 
+fn commit_args(amend: bool, all: bool, message: &str, selected: &[String]) -> Vec<String> {
+    let mut args: Vec<String> = vec!["commit".to_string()];
+    if amend {
+        args.push("--amend".to_string());
+    }
+    args.push("-m".to_string());
+    args.push(message.to_string());
+    if !all {
+        if amend {
+            args.push("--only".to_string());
+        }
+        args.push("--".to_string());
+        args.extend(selected.iter().map(|p| literal_pathspec(p)));
+    }
+    args
+}
+
 #[tauri::command]
 pub async fn git_commit(
     root: String,
     message: String,
     paths: Option<Vec<String>>,
     stage_all: bool,
+    amend: Option<bool>,
 ) -> Result<GitOpResult, String> {
     let path = Path::new(&root);
     let message = message.trim().to_string();
@@ -491,6 +509,7 @@ pub async fn git_commit(
         .filter(|p| !p.is_empty())
         .collect();
     let all = stage_all || selected.is_empty();
+    let amend = amend.unwrap_or(false);
 
     let mut log = String::new();
     let add_args: Vec<String> = if all {
@@ -512,17 +531,11 @@ pub async fn git_commit(
         });
     }
 
-    let commit_args: Vec<String> = if all {
-        vec!["commit".to_string(), "-m".to_string(), message.clone()]
-    } else {
-        let mut c = vec!["commit".to_string(), "-m".to_string(), message.clone(), "--".to_string()];
-        c.extend(selected.iter().map(|p| literal_pathspec(p)));
-        c
-    };
-    let commit_out = run_git(path, &commit_args).await?;
+    let args = commit_args(amend, all, &message, &selected);
+    let commit_out = run_git(path, &args).await?;
     log.push_str(&format!(
         "$ git {}\n{}\n",
-        commit_args.join(" "),
+        args.join(" "),
         combined(&commit_out)
     ));
     if !commit_out.success {
@@ -539,11 +552,13 @@ pub async fn git_commit(
         .ok()
         .filter(|o| o.success)
         .map(|o| o.stdout.trim().to_string());
+    let done = if amend { "已修正上次提交" } else { "提交成功" };
     Ok(GitOpResult {
         ok: true,
         output: log,
         message: Some(format!(
-            "提交成功{}",
+            "{}{}",
+            done,
             hash.as_ref().map(|h| format!("（{}）", h)).unwrap_or_default()
         )),
         commit_hash: hash,
@@ -631,8 +646,9 @@ pub async fn git_commit_and_push(
     message: String,
     paths: Option<Vec<String>>,
     stage_all: bool,
+    amend: Option<bool>,
 ) -> Result<GitOpResult, String> {
-    let commit = git_commit(root.clone(), message, paths, stage_all).await?;
+    let commit = git_commit(root.clone(), message, paths, stage_all, amend).await?;
     if !commit.ok {
         return Ok(commit);
     }
@@ -656,6 +672,207 @@ pub async fn git_commit_and_push(
     }
     push.commit_hash = commit.commit_hash;
     Ok(push)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscardItem {
+    pub path: String,
+    #[serde(default)]
+    pub orig_path: Option<String>,
+    #[serde(default)]
+    pub untracked: bool,
+}
+
+#[tauri::command]
+pub async fn git_discard(root: String, items: Vec<DiscardItem>) -> Result<GitOpResult, String> {
+    let path = Path::new(&root);
+    let mut log = String::new();
+    let mut all_ok = true;
+    for item in items {
+        let rel = normalize_rel(&item.path);
+        if rel.is_empty() {
+            continue;
+        }
+        if item.untracked {
+            let abs = rel_to_abs(&root, &rel);
+            let res = if abs.is_dir() {
+                fs::remove_dir_all(&abs)
+            } else {
+                fs::remove_file(&abs)
+            };
+            match res {
+                Ok(_) => log.push_str(&format!("已删除未跟踪文件 {}\n", rel)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    log.push_str(&format!("文件已不存在 {}\n", rel))
+                }
+                Err(e) => {
+                    all_ok = false;
+                    log.push_str(&format!("删除 {} 失败: {}\n", rel, e));
+                }
+            }
+            continue;
+        }
+        let mut targets: Vec<String> = Vec::new();
+        if let Some(orig) = &item.orig_path {
+            let o = normalize_rel(orig);
+            if !o.is_empty() && o != rel {
+                targets.push(o);
+            }
+        }
+        targets.push(rel.clone());
+        for p in targets {
+            let spec = format!("HEAD:{}", p);
+            let in_head = run_git(path, &sv(&["cat-file", "-e", &spec])).await?;
+            let args = if in_head.success {
+                vec!["checkout".to_string(), "HEAD".to_string(), "--".to_string(), p]
+            } else {
+                vec![
+                    "rm".to_string(),
+                    "-f".to_string(),
+                    "--ignore-unmatch".to_string(),
+                    "--".to_string(),
+                    p,
+                ]
+            };
+            let out = run_git(path, &args).await?;
+            log.push_str(&format!("$ git {}\n{}\n", args.join(" "), combined(&out)));
+            if !out.success {
+                all_ok = false;
+            }
+        }
+    }
+    Ok(GitOpResult {
+        ok: all_ok,
+        output: log.trim_end().to_string(),
+        message: Some(if all_ok {
+            "已撤销选中的工作区修改".to_string()
+        } else {
+            "部分文件撤销失败，请查看原始输出".to_string()
+        }),
+        ..Default::default()
+    })
+}
+
+fn is_safe_ref_input(target: &str) -> bool {
+    let t = target.trim();
+    !t.is_empty() && !t.starts_with('-') && !t.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
+#[tauri::command]
+pub async fn git_checkout(root: String, target: String, remote: Option<bool>) -> Result<GitOpResult, String> {
+    let path = Path::new(&root);
+    let target = target.trim().to_string();
+    if !is_safe_ref_input(&target) {
+        return Err(format!("无效的分支或修订名称: {}", target));
+    }
+    let args: Vec<String> = if remote.unwrap_or(false) {
+        let local = target
+            .split_once('/')
+            .map(|(_, b)| b.to_string())
+            .unwrap_or_else(|| target.clone());
+        if !is_safe_ref_input(&local) || local.contains('/') {
+            return Err(format!("无效的远程分支名称: {}", target));
+        }
+        let exists = run_git(
+            path,
+            &sv(&["show-ref", "--verify", "--quiet", &format!("refs/heads/{}", local)]),
+        )
+        .await?;
+        if exists.success {
+            sv(&["checkout", &local])
+        } else {
+            sv(&["checkout", "-b", &local, "--track", &target])
+        }
+    } else {
+        sv(&["checkout", &target])
+    };
+    let out = run_git(path, &args).await?;
+    Ok(GitOpResult {
+        ok: out.success,
+        output: combined(&out),
+        message: Some(if out.success {
+            format!("已切换到 {}", target)
+        } else {
+            "切换失败，请查看原始输出".to_string()
+        }),
+        ..Default::default()
+    })
+}
+
+#[tauri::command]
+pub async fn git_create_branch(
+    root: String,
+    name: String,
+    checkout: Option<bool>,
+) -> Result<GitOpResult, String> {
+    let path = Path::new(&root);
+    let name = name.trim().to_string();
+    if name.is_empty() || name.starts_with('-') {
+        return Err("请输入有效的分支名称".to_string());
+    }
+    let check = run_git(path, &sv(&["check-ref-format", "--branch", &name])).await?;
+    if !check.success {
+        return Ok(GitOpResult {
+            ok: false,
+            output: combined(&check),
+            message: Some(format!("无效的分支名称: {}", name)),
+            ..Default::default()
+        });
+    }
+    let args = if checkout.unwrap_or(true) {
+        sv(&["checkout", "-b", &name])
+    } else {
+        sv(&["branch", &name])
+    };
+    let out = run_git(path, &args).await?;
+    Ok(GitOpResult {
+        ok: out.success,
+        output: combined(&out),
+        message: Some(if out.success {
+            format!("已创建分支 {}", name)
+        } else {
+            "创建分支失败，请查看原始输出".to_string()
+        }),
+        ..Default::default()
+    })
+}
+
+#[tauri::command]
+pub async fn git_delete_branch(
+    root: String,
+    name: String,
+    force: Option<bool>,
+) -> Result<GitOpResult, String> {
+    let path = Path::new(&root);
+    let name = name.trim().to_string();
+    if !is_safe_ref_input(&name) {
+        return Err(format!("无效的分支名称: {}", name));
+    }
+    let cur = run_git(path, &sv(&["symbolic-ref", "--short", "HEAD"])).await?;
+    if cur.success && cur.stdout.trim() == name {
+        return Ok(GitOpResult {
+            ok: false,
+            message: Some("不能删除当前所在的分支".to_string()),
+            ..Default::default()
+        });
+    }
+    let args = if force.unwrap_or(false) {
+        sv(&["branch", "-D", &name])
+    } else {
+        sv(&["branch", "-d", &name])
+    };
+    let out = run_git(path, &args).await?;
+    Ok(GitOpResult {
+        ok: out.success,
+        output: combined(&out),
+        message: Some(if out.success {
+            format!("已删除分支 {}", name)
+        } else {
+            "删除分支失败，请查看原始输出".to_string()
+        }),
+        ..Default::default()
+    })
 }
 
 async fn abort_operation(path: &Path, log: &mut String) -> Result<bool, String> {
@@ -1268,5 +1485,52 @@ u UU N... 100644 100644 100644 100644 aaa bbb ccc conflict file.ts\0\
         assert!(st.files[3].conflicted);
         assert_eq!(st.files[3].status, "C");
         assert!(st.files[4].untracked);
+    }
+
+    #[test]
+    fn builds_commit_args_with_amend() {
+        let selected = vec!["src/a.ts".to_string(), "src/b.ts".to_string()];
+        assert_eq!(
+            commit_args(false, true, "msg", &[]),
+            vec!["commit", "-m", "msg"]
+        );
+        assert_eq!(
+            commit_args(true, true, "msg", &[]),
+            vec!["commit", "--amend", "-m", "msg"]
+        );
+        assert_eq!(
+            commit_args(false, false, "msg", &selected),
+            vec![
+                "commit",
+                "-m",
+                "msg",
+                "--",
+                ":(literal)src/a.ts",
+                ":(literal)src/b.ts"
+            ]
+        );
+        assert_eq!(
+            commit_args(true, false, "msg", &selected),
+            vec![
+                "commit",
+                "--amend",
+                "-m",
+                "msg",
+                "--only",
+                "--",
+                ":(literal)src/a.ts",
+                ":(literal)src/b.ts"
+            ]
+        );
+    }
+
+    #[test]
+    fn rejects_unsafe_ref_inputs() {
+        assert!(is_safe_ref_input("feature/new-ui"));
+        assert!(is_safe_ref_input("origin/main"));
+        assert!(!is_safe_ref_input(""));
+        assert!(!is_safe_ref_input("-D"));
+        assert!(!is_safe_ref_input("main branch"));
+        assert!(!is_safe_ref_input("a\nb"));
     }
 }

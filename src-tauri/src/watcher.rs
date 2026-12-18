@@ -77,6 +77,9 @@ pub fn watch_project(
                             continue;
                         }
                         if rel == ".git" || rel.starts_with(".git/") {
+                            if rel.ends_with(".lock") {
+                                continue;
+                            }
                             git = true;
                             continue;
                         }

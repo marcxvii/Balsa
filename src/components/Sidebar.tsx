@@ -24,9 +24,11 @@ export function Sidebar() {
         className="flex min-w-0 shrink-0 flex-col border-r border-border bg-panel select-none"
         style={{ width }}
       >
-        <div className="flex h-8 shrink-0 items-center justify-between border-b border-border px-3 text-[11px] font-semibold uppercase tracking-wider text-muted">
-          <span>{TITLES[view]}</span>
-        </div>
+        {view !== "git" && (
+          <div className="flex h-8 shrink-0 items-center justify-between border-b border-border px-3 text-[11px] font-semibold uppercase tracking-wider text-muted">
+            <span>{TITLES[view]}</span>
+          </div>
+        )}
         <div className="min-h-0 flex-1 overflow-hidden">
           {view === "files" && <FileTree />}
           {view === "search" && <SearchPanel />}

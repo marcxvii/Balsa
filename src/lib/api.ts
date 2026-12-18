@@ -3,6 +3,7 @@ import type {
   CommitDetail,
   DiffResult,
   DirEntryInfo,
+  DiscardItem,
   GitBranches,
   GitOpResult,
   GitStatus,
@@ -32,11 +33,18 @@ export const api = {
   gitStatus: (root: string) => invoke<GitStatus>("git_status", { root }),
   gitFetch: (root: string) => invoke<GitOpResult>("git_fetch", { root }),
   gitPull: (root: string, mode: "merge" | "rebase") => invoke<GitOpResult>("git_pull", { root, mode }),
-  gitCommit: (root: string, message: string, paths: string[] | null, stageAll: boolean) =>
-    invoke<GitOpResult>("git_commit", { root, message, paths, stageAll }),
+  gitCommit: (root: string, message: string, paths: string[] | null, stageAll: boolean, amend = false) =>
+    invoke<GitOpResult>("git_commit", { root, message, paths, stageAll, amend }),
   gitPush: (root: string) => invoke<GitOpResult>("git_push", { root }),
-  gitCommitAndPush: (root: string, message: string, paths: string[] | null, stageAll: boolean) =>
-    invoke<GitOpResult>("git_commit_and_push", { root, message, paths, stageAll }),
+  gitCommitAndPush: (root: string, message: string, paths: string[] | null, stageAll: boolean, amend = false) =>
+    invoke<GitOpResult>("git_commit_and_push", { root, message, paths, stageAll, amend }),
+  gitDiscard: (root: string, items: DiscardItem[]) => invoke<GitOpResult>("git_discard", { root, items }),
+  gitCheckout: (root: string, target: string, remote = false) =>
+    invoke<GitOpResult>("git_checkout", { root, target, remote }),
+  gitCreateBranch: (root: string, name: string, checkout = true) =>
+    invoke<GitOpResult>("git_create_branch", { root, name, checkout }),
+  gitDeleteBranch: (root: string, name: string, force = false) =>
+    invoke<GitOpResult>("git_delete_branch", { root, name, force }),
   gitResolveTakeRemote: (root: string) => invoke<GitOpResult>("git_resolve_take_remote", { root }),
   gitResolveTakeLocal: (root: string) => invoke<GitOpResult>("git_resolve_take_local", { root }),
   gitLog: (

@@ -1,7 +1,9 @@
 import { create } from "zustand";
 import type {
   CommitDetail,
+  CommitFile,
   CommitInfo,
+  DiffNavInfo,
   DiffResult,
   DirEntryInfo,
   GitBranches,
@@ -13,10 +15,35 @@ import type {
 } from "../types";
 
 export type SidebarView = "files" | "search" | "git" | "scripts";
-export type BottomTab = "terminal" | "problems" | "output";
-export type MainView = "editor" | "log";
+export type BottomTab = "terminal" | "problems" | "output" | "log";
 export type Theme = "dark" | "light";
 export type PullMode = "merge" | "rebase";
+
+export interface PushDialogState {
+  open: boolean;
+  mode: "push" | "commit-push";
+  loading: boolean;
+  error: string | null;
+  commits: CommitInfo[];
+  files: CommitFile[];
+  branch: string;
+  remote: string;
+  targetBranch: string;
+  previewBeforePush: boolean;
+}
+
+export const closedPushDialog: PushDialogState = {
+  open: false,
+  mode: "push",
+  loading: false,
+  error: null,
+  commits: [],
+  files: [],
+  branch: "",
+  remote: "",
+  targetBranch: "",
+  previewBeforePush: true,
+};
 
 export interface EditorTab {
   id: string;
@@ -33,6 +60,7 @@ export interface EditorTab {
   externalChange: boolean;
   externalContent: string | null;
   diff: DiffResult | null;
+  diffNav?: DiffNavInfo | null;
   jumpLine: number | null;
   jumpColumn: number | null;
   jumpSeq: number;
@@ -167,7 +195,6 @@ export interface AppState {
   projectRoot: string | null;
   projectName: string;
   recentProjects: string[];
-  mainView: MainView;
 
   // layout / ui
   theme: Theme;
@@ -206,10 +233,16 @@ export interface AppState {
   gitBusy: string | null;
   gitUnselected: Record<string, boolean>;
   commitMessage: string;
+  amend: boolean;
+  commitPanelFocusSeq: number;
+  branchMenuOpen: boolean;
+  branchMenuCreating: boolean;
   pullMode: PullMode;
   gitOutput: GitOutputState;
+  pushDialog: PushDialogState;
 
-  // git log
+  // git log (bottom tool window)
+  logTabOpen: boolean;
   logCommits: CommitInfo[];
   logBranches: GitBranches;
   logBranch: string;
@@ -288,12 +321,11 @@ export const useApp = create<AppState>((set, get) => ({
   projectRoot: null,
   projectName: "",
   recentProjects: Array.isArray(savedRecent) ? savedRecent : [],
-  mainView: "editor",
 
   theme: loadTheme(),
   sidebarView: "files",
   sidebarHidden: false,
-  sidebarWidth: Math.min(640, Math.max(200, Number(layout.sidebarWidth) || 280)),
+  sidebarWidth: Math.min(640, Math.max(220, Number(layout.sidebarWidth) || 310)),
   bottomVisible: layout.bottomVisible !== false,
   bottomHeight: Math.min(720, Math.max(120, Number(layout.bottomHeight) || 230)),
   bottomTab: "terminal",
@@ -321,9 +353,15 @@ export const useApp = create<AppState>((set, get) => ({
   gitBusy: null,
   gitUnselected: {},
   commitMessage: "",
+  amend: false,
+  commitPanelFocusSeq: 0,
+  branchMenuOpen: false,
+  branchMenuCreating: false,
   pullMode: savedSettings.pullMode === "rebase" ? "rebase" : "merge",
   gitOutput: emptyGitOutput,
+  pushDialog: { ...closedPushDialog },
 
+  logTabOpen: false,
   logCommits: [],
   logBranches: { current: null, branches: [] },
   logBranch: "",

@@ -1,13 +1,17 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
+  ChevronRight,
   CircleAlert,
+  Folder,
   GitBranch,
   GitCommitHorizontal,
   Loader2,
   RefreshCw,
   Search,
+  Tag,
 } from "lucide-react";
+import { basename } from "../lib/fileActions";
 import { absoluteTime, relativeTime } from "../lib/format";
 import {
   loadBranches,
@@ -17,12 +21,13 @@ import {
   openCommitFileDiff,
 } from "../lib/gitActions";
 import { useApp } from "../lib/store";
-import type { CommitFile, CommitInfo } from "../types";
+import type { BranchInfo, CommitFile, CommitInfo } from "../types";
+import { FileIcon } from "./FileIcon";
 
-const ROW_H = 46;
+const ROW_H = 34;
 const CY = ROW_H / 2;
-const LANE_GAP = 14;
-const X0 = 12;
+const LANE_GAP = 12;
+const X0 = 10;
 const PALETTE = ["#6b9bff", "#7fd88f", "#e0af68", "#f7768e", "#bb9af7", "#7dcfff", "#ff9e64", "#9ece6a"];
 
 const xOf = (lane: number) => X0 + lane * LANE_GAP;
@@ -129,8 +134,8 @@ function GraphCell({ row, width }: { row: GraphRow; width: number }) {
           x2={xOf(t.x)}
           y2={ROW_H}
           stroke={t.color}
-          strokeWidth={1.6}
-          opacity={0.72}
+          strokeWidth={1.5}
+          opacity={0.7}
         />
       ))}
       {row.enter && (
@@ -140,33 +145,38 @@ function GraphCell({ row, width }: { row: GraphRow; width: number }) {
           x2={xOf(row.enter.x)}
           y2={CY}
           stroke={row.enter.color}
-          strokeWidth={1.8}
+          strokeWidth={1.7}
         />
       )}
       {row.edges.map((e, i) => (
         <path
           key={`e${i}`}
-          d={`M ${xOf(e.x1)} ${CY} C ${xOf(e.x1)} ${CY + 12}, ${xOf(e.x2)} ${ROW_H - 12}, ${xOf(e.x2)} ${ROW_H}`}
+          d={`M ${xOf(e.x1)} ${CY} C ${xOf(e.x1)} ${CY + 9}, ${xOf(e.x2)} ${ROW_H - 9}, ${xOf(e.x2)} ${ROW_H}`}
           fill="none"
           stroke={e.color}
-          strokeWidth={1.8}
+          strokeWidth={1.7}
         />
       ))}
       {row.merge && (
-        <circle cx={xOf(row.col)} cy={CY} r={6.5} fill="none" stroke={row.color} strokeWidth={1.3} opacity={0.5} />
+        <circle cx={xOf(row.col)} cy={CY} r={5.5} fill="none" stroke={row.color} strokeWidth={1.2} opacity={0.5} />
       )}
-      <circle cx={xOf(row.col)} cy={CY} r={4.2} fill={row.color} stroke="var(--bg-editor)" strokeWidth={1.2} />
+      <circle cx={xOf(row.col)} cy={CY} r={3.8} fill={row.color} stroke="var(--bg-editor)" strokeWidth={1.1} />
     </svg>
   );
 }
 
 function RefBadge({ name }: { name: string }) {
   if (name === "HEAD") {
-    return <span className="badge badge-accent h-[17px] px-1.5 text-[10px] font-bold">HEAD</span>;
+    return (
+      <span className="badge h-[17px] gap-1 border border-accent/50 bg-accent-bg px-1.5 text-[10px] font-bold text-accent">
+        HEAD
+      </span>
+    );
   }
   if (name.startsWith("tag: ")) {
     return (
-      <span className="badge badge-warn h-[17px] px-1.5 text-[10px]" title={name}>
+      <span className="badge h-[17px] gap-1 border border-warn/50 bg-warn-bg px-1.5 text-[10px] text-warn" title={name}>
+        <Tag size={9} />
         {name.slice(5)}
       </span>
     );
@@ -174,27 +184,131 @@ function RefBadge({ name }: { name: string }) {
   const remote = name.includes("/");
   return (
     <span
-      className={`badge h-[17px] max-w-[150px] truncate px-1.5 text-[10px] ${remote ? "badge-muted" : "badge-accent"}`}
+      className={`badge h-[17px] max-w-[170px] gap-1 border px-1.5 text-[10px] ${
+        remote
+          ? "border-border-strong bg-hover text-secondary"
+          : "border-ok/45 bg-ok-bg text-ok"
+      }`}
       title={name}
     >
-      {name}
+      <Tag size={9} className="shrink-0" />
+      <span className="truncate">{name}</span>
     </span>
   );
 }
 
-function commitFileBadge(status: string): { letter: string; cls: string; label: string } {
+function formatLogDate(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function commitFileTone(status: string): string {
   switch (status) {
     case "A":
-      return { letter: "A", cls: "text-ok", label: "新增" };
+      return "text-ok";
     case "D":
-      return { letter: "D", cls: "text-danger", label: "删除" };
+      return "text-danger line-through";
     case "R":
-      return { letter: "R", cls: "text-accent", label: "重命名" };
     case "C":
-      return { letter: "C", cls: "text-accent", label: "复制" };
+      return "text-accent";
     default:
-      return { letter: "M", cls: "text-warn", label: "修改" };
+      return "text-primary";
   }
+}
+
+interface FileDirNode {
+  name: string;
+  path: string;
+  dirs: Map<string, FileDirNode>;
+  files: CommitFile[];
+}
+
+function buildCommitFileTree(files: CommitFile[]): FileDirNode {
+  const root: FileDirNode = { name: "", path: "", dirs: new Map(), files: [] };
+  for (const f of files) {
+    const parts = f.path.replace(/\\/g, "/").split("/");
+    let node = root;
+    let acc = "";
+    for (let i = 0; i < parts.length - 1; i++) {
+      const part = parts[i];
+      acc = acc ? `${acc}/${part}` : part;
+      let child = node.dirs.get(part);
+      if (!child) {
+        child = { name: part, path: acc, dirs: new Map(), files: [] };
+        node.dirs.set(part, child);
+      }
+      node = child;
+    }
+    node.files.push(f);
+  }
+  const sort = (n: FileDirNode) => {
+    n.files.sort((a, b) => a.path.localeCompare(b.path));
+    for (const d of n.dirs.values()) sort(d);
+  };
+  sort(root);
+  return root;
+}
+
+function CommitFilesTree({
+  files,
+  onOpen,
+  commitInfo,
+}: {
+  files: CommitFile[];
+  onOpen: (f: CommitFile) => void;
+  commitInfo: CommitInfo;
+}) {
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const tree = useMemo(() => buildCommitFileTree(files), [files]);
+  const renderDir = (node: FileDirNode, depth: number) => (
+    <>
+      {Array.from(node.dirs.values()).map((d) => {
+        const isCollapsed = !!collapsed[d.path];
+        return (
+          <div key={`d:${d.path}`}>
+            <button
+              className="flex h-[26px] w-full items-center gap-1 rounded px-1 text-left hover:bg-hover"
+              style={{ paddingLeft: 4 + depth * 12 }}
+              onClick={() => setCollapsed((c) => ({ ...c, [d.path]: !c[d.path] }))}
+            >
+              {isCollapsed ? (
+                <ChevronRight size={12} className="shrink-0 text-muted" />
+              ) : (
+                <ChevronDown size={12} className="shrink-0 text-muted" />
+              )}
+              <Folder size={13} className="shrink-0 text-warn" />
+              <span className="truncate text-[12px] text-primary">{d.name}</span>
+            </button>
+            {!isCollapsed && renderDir(d, depth + 1)}
+          </div>
+        );
+      })}
+      {node.files.map((f) => (
+        <button
+          key={`f:${f.path}:${f.status}`}
+          className="flex h-[26px] w-full items-center gap-1.5 rounded px-1 text-left hover:bg-hover"
+          style={{ paddingLeft: 4 + (depth + 1) * 12 }}
+          onClick={() => onOpen(f)}
+          title={`${f.old_path && f.old_path !== f.path ? `${f.old_path} → ` : ""}${f.path}（点击查看并排 Diff）`}
+        >
+          <FileIcon name={basename(f.path)} size={13} />
+          <span className={`min-w-0 flex-1 truncate text-[12px] ${commitFileTone(f.status)}`}>
+            {basename(f.path)}
+          </span>
+        </button>
+      ))}
+    </>
+  );
+  return (
+    <div className="px-1 py-0.5">
+      <div className="px-1 pb-1 text-[10.5px] text-muted" title={commitInfo.hash}>
+        {commitInfo.short_hash} · {files.length} 个文件
+      </div>
+      {renderDir(tree, 0)}
+    </div>
+  );
 }
 
 function DetailPane() {
@@ -212,86 +326,84 @@ function DetailPane() {
   }
   if (!detail) {
     return (
-      <div className="flex h-full items-center justify-center px-6 text-center text-[12px] text-muted">
-        选择左侧的一条提交记录查看完整说明与变更文件。
+      <div className="flex h-full items-center justify-center px-5 text-center text-[12px] text-muted">
+        选择一条提交记录查看变更文件与提交详情。
       </div>
     );
   }
+  const body = detail.body.trim();
+  const extraBody = body && body !== detail.info.subject.trim() ? body : "";
   return (
     <div className="flex h-full min-h-0 flex-col">
+      <div className="flex h-[28px] shrink-0 items-center gap-1.5 border-b border-border px-2.5 text-[11px] font-medium text-secondary">
+        <GitCommitHorizontal size={13} className="text-accent" />
+        变更文件
+      </div>
       <div className="min-h-0 flex-1 overflow-auto selectable">
-        <div className="border-b border-border p-3.5">
-          <div className="flex items-start gap-2">
-            <GitCommitHorizontal size={15} className="mt-0.5 shrink-0 text-accent" />
-            <h3 className="min-w-0 flex-1 text-[13.5px] font-semibold leading-snug text-primary">
-              {detail.info.subject}
-            </h3>
-          </div>
-          {detail.info.refs.length > 0 && (
-            <div className="mt-2 flex flex-wrap gap-1">
-              {detail.info.refs.map((r, i) => (
-                <RefBadge key={`${r}:${i}`} name={r} />
-              ))}
-            </div>
-          )}
-          <div className="mt-3 space-y-1.5 text-[11.5px] text-secondary">
-            <div className="flex gap-2">
-              <span className="w-12 shrink-0 text-muted">提交</span>
-              <span className="break-all font-mono text-primary">{detail.info.hash}</span>
-            </div>
-            <div className="flex gap-2">
-              <span className="w-12 shrink-0 text-muted">作者</span>
-              <span className="min-w-0 break-words text-primary">
-                {detail.info.author}
-                {detail.info.email ? <span className="text-muted"> &lt;{detail.info.email}&gt;</span> : null}
-              </span>
-            </div>
-            <div className="flex gap-2">
-              <span className="w-12 shrink-0 text-muted">时间</span>
-              <span className="text-primary">{absoluteTime(detail.info.date)}</span>
-            </div>
-          </div>
-          {detail.body.trim() && detail.body.trim() !== detail.info.subject.trim() && (
-            <pre className="mt-3 max-h-[240px] overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-editor p-2.5 font-mono text-[11.5px] leading-relaxed text-secondary selectable">
-              {detail.body.trim()}
-            </pre>
-          )}
-        </div>
-        <div className="px-3.5 pb-2 pt-3 text-[11px] font-semibold uppercase tracking-wider text-muted">
-          变更文件（{detail.files.length}）
-        </div>
         {detail.files.length === 0 ? (
-          <div className="px-3.5 pb-3 text-[12px] text-muted">该提交没有变更文件（可能为空提交或合并提交）。</div>
+          <div className="px-3 py-3 text-[12px] text-muted">该提交没有变更文件（可能为空提交或合并提交）。</div>
         ) : (
-          <div className="pb-2">
-            {detail.files.map((f: CommitFile) => {
-              const b = commitFileBadge(f.status);
-              return (
-                <button
-                  key={`${f.path}:${f.status}`}
-                  className="flex w-full items-center gap-2 px-3.5 py-[5px] text-left hover:bg-hover"
-                  onClick={() => void openCommitFileDiff(detail.info, f)}
-                  title={`${f.path}（点击查看与父提交的并排 Diff）`}
-                >
-                  <span className={`w-3 shrink-0 text-center font-mono text-[10.5px] font-bold ${b.cls}`} title={b.label}>
-                    {b.letter}
-                  </span>
-                  <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-primary">
-                    {f.old_path && f.old_path !== f.path ? (
-                      <>
-                        <span className="text-muted line-through">{f.old_path}</span>
-                        {" → "}
-                      </>
-                    ) : null}
-                    {f.path}
-                  </span>
-                </button>
-              );
-            })}
+          <CommitFilesTree
+            files={detail.files}
+            commitInfo={detail.info}
+            onOpen={(f) => void openCommitFileDiff(detail.info, f, detail.files)}
+          />
+        )}
+      </div>
+      <div className="max-h-[42%] shrink-0 overflow-auto border-t border-border px-2.5 py-2 text-[11px] selectable">
+        <div className="space-y-1 text-secondary">
+          <div className="flex gap-2">
+            <span className="w-9 shrink-0 text-muted">作者</span>
+            <span className="min-w-0 break-words text-primary">
+              {detail.info.author}
+              {detail.info.email ? <span className="text-muted"> &lt;{detail.info.email}&gt;</span> : null}
+            </span>
           </div>
+          <div className="flex gap-2">
+            <span className="w-9 shrink-0 text-muted">时间</span>
+            <span className="text-primary" title={relativeTime(detail.info.date)}>
+              {absoluteTime(detail.info.date)}
+            </span>
+          </div>
+          <div className="flex gap-2">
+            <span className="w-9 shrink-0 text-muted">提交</span>
+            <span className="break-all font-mono text-primary">{detail.info.hash}</span>
+          </div>
+        </div>
+        {extraBody && (
+          <pre className="mt-2 max-h-[150px] overflow-auto whitespace-pre-wrap break-words rounded border border-border bg-editor p-2 font-mono text-[11px] leading-relaxed text-secondary">
+            {extraBody}
+          </pre>
         )}
       </div>
     </div>
+  );
+}
+
+function BranchTreeRow({
+  label,
+  active,
+  icon,
+  onClick,
+  title,
+}: {
+  label: string;
+  active: boolean;
+  icon?: React.ReactNode;
+  onClick: () => void;
+  title?: string;
+}) {
+  return (
+    <button
+      className={`flex h-[24px] w-full items-center gap-1.5 rounded px-1.5 text-left text-[12px] ${
+        active ? "bg-active font-medium text-accent" : "text-primary hover:bg-hover"
+      }`}
+      onClick={onClick}
+      title={title ?? label}
+    >
+      {icon ?? <GitBranch size={12} className={`shrink-0 ${active ? "text-accent" : "text-info"} opacity-80`} />}
+      <span className="min-w-0 flex-1 truncate">{label}</span>
+    </button>
   );
 }
 
@@ -307,89 +419,177 @@ export function LogView() {
   const detailHash = useApp((s) => s.logDetailHash);
   const detailLoading = useApp((s) => s.logDetailLoading);
   const patch = useApp((s) => s.patch);
-  const firstRef = useRef(true);
   const listRef = useRef<HTMLDivElement>(null);
+  const firstRef = useRef(true);
+  const [localOpen, setLocalOpen] = useState(true);
+  const [remoteOpen, setRemoteOpen] = useState(false);
+  const [dateFilter, setDateFilter] = useState<"all" | "7d" | "30d">("all");
+
+  useEffect(() => {
+    if (!projectRoot) return;
+    void loadBranches();
+    void loadLog(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectRoot]);
 
   useEffect(() => {
     if (!projectRoot) return;
     if (firstRef.current) {
       firstRef.current = false;
-      void loadBranches();
-      void loadLog(true);
       return;
     }
     const timer = window.setTimeout(() => {
       void loadLog(true);
-    }, 320);
+    }, 280);
     return () => window.clearTimeout(timer);
-  }, [projectRoot, logBranch, logSearch, logAuthor]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [logBranch, logSearch, logAuthor]);
 
-  const graph = useMemo(() => computeGraph(commits), [commits]);
+  const visibleCommits = useMemo(() => {
+    if (dateFilter === "all") return commits;
+    const days = dateFilter === "7d" ? 7 : 30;
+    const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
+    return commits.filter((c) => {
+      const t = new Date(c.date).getTime();
+      return Number.isNaN(t) || t >= cutoff;
+    });
+  }, [commits, dateFilter]);
+
+  const graph = useMemo(() => computeGraph(visibleCommits), [visibleCommits]);
+
+  const local = useMemo(() => branches.branches.filter((b) => !b.remote), [branches]);
+  const remote = useMemo(() => branches.branches.filter((b) => b.remote), [branches]);
+
+  const selectBranch = (name: string) => {
+    if (name === branches.current) patch({ logBranch: "" });
+    else patch({ logBranch: name });
+  };
+
+  const renderBranch = (b: BranchInfo) => {
+    const active =
+      b.remote || b.current ? (logBranch === b.name || (b.current && logBranch === "")) : logBranch === b.name;
+    return (
+      <BranchTreeRow
+        key={`${b.remote ? "r" : "l"}:${b.name}`}
+        label={b.name}
+        active={active}
+        onClick={() => selectBranch(b.name)}
+        title={b.remote ? `远程分支 ${b.name}` : b.upstream ? `${b.name} → ${b.upstream}` : b.name}
+      />
+    );
+  };
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-editor select-none">
-      <div className="flex h-[42px] shrink-0 flex-wrap items-center gap-2 border-b border-border bg-panel px-3">
-        <div className="flex min-w-0 items-center gap-2">
-          <label className="flex items-center gap-1.5 text-[11.5px] text-muted">
-            <GitBranch size={13} className="text-accent" />
-            分支
-          </label>
-          <div className="relative">
+    <div className="flex h-full min-h-0 bg-editor select-none">
+      {/* Branch filter tree */}
+      <aside className="flex w-[188px] shrink-0 flex-col overflow-auto border-r border-border bg-panel px-1.5 py-1.5 text-[12px]">
+        <BranchTreeRow
+          label="HEAD(当前分支)"
+          active={logBranch === ""}
+          onClick={() => patch({ logBranch: "" })}
+          title="当前分支的提交历史"
+        />
+        <div className="mt-1.5">
+          <button
+            className="flex h-[24px] w-full items-center gap-1 px-0.5 text-left text-[11.5px] font-medium text-secondary hover:text-primary"
+            onClick={() => setLocalOpen((v) => !v)}
+          >
+            {localOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+            本地
+            <span className="ml-auto text-[10.5px] text-muted">{local.length}</span>
+          </button>
+          {localOpen && <div className="pl-2">{local.map(renderBranch)}</div>}
+        </div>
+        <div className="mt-1">
+          <button
+            className="flex h-[24px] w-full items-center gap-1 px-0.5 text-left text-[11.5px] font-medium text-secondary hover:text-primary"
+            onClick={() => setRemoteOpen((v) => !v)}
+          >
+            {remoteOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+            远程
+            <span className="ml-auto text-[10.5px] text-muted">{remote.length}</span>
+          </button>
+          {remoteOpen && <div className="pl-2">{remote.map(renderBranch)}</div>}
+        </div>
+      </aside>
+
+      {/* Commit table */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        <div className="flex h-[32px] shrink-0 items-center gap-1 border-b border-border bg-panel px-2">
+          <div className="relative w-[170px] shrink-0">
+            <Search size={12} className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-muted" />
+            <input
+              className="h-6 w-full rounded border border-transparent bg-transparent pl-6 pr-2 text-[11.5px] text-primary outline-none placeholder:text-muted hover:bg-hover focus:border-accent focus:bg-input"
+              placeholder="搜索提交信息…"
+              value={logSearch}
+              onChange={(e) => patch({ logSearch: e.target.value })}
+              spellCheck={false}
+            />
+          </div>
+
+          <div className="relative flex h-6 min-w-0 items-center rounded px-1.5 text-[11.5px] text-secondary hover:bg-hover">
+            <span className="shrink-0">分支:</span>
             <select
-              className="field h-7 w-[210px] cursor-pointer appearance-none pr-7 text-[12px]"
+              className="h-full min-w-0 max-w-[170px] cursor-pointer appearance-none truncate bg-transparent pl-1 pr-4 text-[11.5px] text-primary outline-none"
               value={logBranch}
               onChange={(e) => patch({ logBranch: e.target.value })}
               title="选择要查看历史的分支"
             >
-              <option value="">
-                当前分支{branches.current ? `（${branches.current}）` : ""}
-              </option>
+              <option value="">{branches.current ?? "当前分支"}</option>
               {branches.branches.map((b) => (
                 <option key={`${b.remote ? "r" : "l"}:${b.name}`} value={b.name}>
-                  {b.remote ? `远程 / ${b.name}` : b.name}
-                  {b.current ? "（当前）" : ""}
+                  {b.remote ? `${b.name}` : b.name}
                 </option>
               ))}
             </select>
-            <ChevronDown size={13} className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-muted" />
+            <ChevronDown size={12} className="pointer-events-none absolute right-1 text-muted" />
+          </div>
+
+          <div className="relative flex h-6 w-[92px] shrink-0 items-center rounded px-1.5 text-[11.5px] text-secondary hover:bg-hover">
+            <span className="shrink-0">用户:</span>
+            <input
+              className="h-full min-w-0 flex-1 bg-transparent pl-1 text-[11.5px] text-primary outline-none placeholder:text-muted"
+              placeholder="所有"
+              value={logAuthor}
+              onChange={(e) => patch({ logAuthor: e.target.value })}
+              spellCheck={false}
+              title="按作者过滤提交"
+            />
+          </div>
+
+          <div className="relative flex h-6 shrink-0 items-center rounded px-1.5 text-[11.5px] text-secondary hover:bg-hover">
+            <span className="shrink-0">日期:</span>
+            <select
+              className="h-full cursor-pointer appearance-none bg-transparent pl-1 pr-4 text-[11.5px] text-primary outline-none"
+              value={dateFilter}
+              onChange={(e) => setDateFilter(e.target.value as "all" | "7d" | "30d")}
+              title="按日期过滤"
+            >
+              <option value="all">所有</option>
+              <option value="7d">最近 7 天</option>
+              <option value="30d">最近 30 天</option>
+            </select>
+            <ChevronDown size={12} className="pointer-events-none absolute right-1 text-muted" />
+          </div>
+
+          <div className="ml-auto flex shrink-0 items-center gap-0.5">
+            <button
+              className="icon-btn h-6 w-6"
+              onClick={() => {
+                void loadBranches();
+                void loadLog(true);
+              }}
+              disabled={loading}
+              title="刷新提交历史与分支列表"
+            >
+              {loading ? <Loader2 size={12} className="spin" /> : <RefreshCw size={12} />}
+            </button>
           </div>
         </div>
 
-        <div className="relative min-w-[160px] flex-1">
-          <Search size={13} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted" />
-          <input
-            className="field h-7 pl-8 text-[12px]"
-            placeholder="搜索提交信息（关键字）…"
-            value={logSearch}
-            onChange={(e) => patch({ logSearch: e.target.value })}
-            spellCheck={false}
-          />
-        </div>
-        <input
-          className="field h-7 w-[150px] text-[12px]"
-          placeholder="按作者过滤…"
-          value={logAuthor}
-          onChange={(e) => patch({ logAuthor: e.target.value })}
-          spellCheck={false}
-        />
-        <button
-          className="btn btn-sm"
-          onClick={() => {
-            void loadBranches();
-            void loadLog(true);
-          }}
-          disabled={loading}
-          title="刷新提交历史与分支列表"
-        >
-          {loading ? <Loader2 size={12} className="spin" /> : <RefreshCw size={12} />}
-          刷新
-        </button>
-      </div>
-
-      <div className="flex min-h-0 flex-1">
         <div
           ref={listRef}
-          className="min-h-0 min-w-0 flex-1 overflow-auto"
+          className="min-h-0 flex-1 overflow-auto"
           onScroll={(e) => {
             const el = e.currentTarget;
             if (hasMore && !loading && el.scrollHeight - el.scrollTop - el.clientHeight < 160) {
@@ -398,24 +598,24 @@ export function LogView() {
           }}
         >
           {loading && commits.length === 0 ? (
-            <div className="flex items-center justify-center gap-2 py-10 text-[12px] text-muted">
+            <div className="flex items-center justify-center gap-2 py-8 text-[12px] text-muted">
               <Loader2 size={14} className="spin" />
               正在读取提交历史…
             </div>
-          ) : commits.length === 0 ? (
-            <div className="flex flex-col items-center justify-center gap-1.5 py-12 text-[12.5px] text-muted">
-              <CircleAlert size={18} />
-              <span>{logSearch || logAuthor ? "没有匹配筛选条件的提交记录" : "当前分支没有提交记录（或不是 Git 仓库）"}</span>
+          ) : visibleCommits.length === 0 ? (
+            <div className="flex flex-col items-center justify-center gap-1.5 py-8 text-[12px] text-muted">
+              <CircleAlert size={16} />
+              <span>{logSearch || logAuthor || dateFilter !== "all" ? "没有匹配筛选条件的提交记录" : "当前分支没有提交记录"}</span>
             </div>
           ) : (
             <>
-              {commits.map((c, idx) => {
+              {visibleCommits.map((c, idx) => {
                 const row = graph.rows[idx];
                 const active = detailHash === c.hash;
                 return (
                   <button
                     key={c.hash}
-                    className={`flex h-[46px] w-full items-center pr-3 text-left ${
+                    className={`flex h-[34px] w-full items-center pr-2.5 text-left ${
                       active ? "bg-active" : "hover:bg-hover"
                     }`}
                     onClick={() => {
@@ -424,27 +624,23 @@ export function LogView() {
                     title={`${c.subject}\n${c.author} · ${absoluteTime(c.date)}\n${c.hash}`}
                   >
                     <GraphCell row={row} width={graph.width} />
-                    <div className="min-w-0 flex-1 pl-1.5">
-                      <div className="flex min-w-0 items-center gap-1.5">
-                        <span className="truncate text-[12.5px] font-medium text-primary">{c.subject}</span>
-                        {c.refs.map((r, i) => (
-                          <RefBadge key={`${r}:${i}`} name={r} />
-                        ))}
-                      </div>
-                      <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] text-muted">
-                        <span className="truncate">{c.author}</span>
-                        <span className="shrink-0">·</span>
-                        <span className="shrink-0" title={absoluteTime(c.date)}>
-                          {relativeTime(c.date)}
-                        </span>
-                        <span className="shrink-0">·</span>
-                        <span className="shrink-0 font-mono">{c.short_hash}</span>
-                      </div>
+                    <div className="flex min-w-0 flex-1 items-center gap-1.5 pl-1.5">
+                      <span className="truncate text-[12px] text-primary">{c.subject}</span>
+                      {c.refs.map((r, i) => (
+                        <RefBadge key={`${r}:${i}`} name={r} />
+                      ))}
                     </div>
+                    <span className="w-[104px] shrink-0 truncate pl-2 text-[11.5px] text-secondary">{c.author}</span>
+                    <span
+                      className="w-[118px] shrink-0 truncate pl-2 text-right text-[11.5px] text-muted"
+                      title={absoluteTime(c.date)}
+                    >
+                      {formatLogDate(c.date)}
+                    </span>
                   </button>
                 );
               })}
-              <div className="flex items-center justify-center gap-2 py-3 text-[11.5px] text-muted">
+              <div className="flex items-center justify-center gap-2 py-2.5 text-[11.5px] text-muted">
                 {loading ? (
                   <>
                     <Loader2 size={12} className="spin" />
@@ -461,11 +657,12 @@ export function LogView() {
             </>
           )}
         </div>
-
-        <aside className="flex w-[380px] shrink-0 flex-col border-l border-border bg-panel">
-          <DetailPane />
-        </aside>
       </div>
+
+      {/* Commit details */}
+      <aside className="flex w-[270px] shrink-0 flex-col overflow-hidden border-l border-border bg-panel">
+        <DetailPane />
+      </aside>
     </div>
   );
 }

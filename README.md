@@ -4,6 +4,8 @@
 
 基于 **Tauri v2 + React + TypeScript + Tailwind CSS + CodeMirror 6**，安装包小、启动快、内存占用低。
 
+> 产品愿景、6 项核心体验与防偏离红线见 [VISION.md](VISION.md)，开发前必读。
+
 ## 功能模块
 
 ### 项目与文件（A）
@@ -41,10 +43,12 @@
 - 运行脚本复用内置终端：同名同目录脚本标签复用（先 `Ctrl+C` 中断），否则新建
 
 ### Git 日常操作（E）
-- 顶栏显示当前分支、上游分支、ahead / behind，Fetch / Pull（merge 或 rebase）/ Push
-- 提交面板按 暂存 / 未暂存 / 未跟踪 / 已删除 / 冲突 分组展示目录树，支持单文件、目录、全选（三态复选框）
-- 点击文件查看基于 `@codemirror/merge` 的左右并排 Diff
-- Commit Message、提交、提交并推送、独立推送，以及合并 / 变基进行中状态识别
+- WebStorm New UI 风格布局：顶栏项目切换器 + 分支弹层（搜索分支和操作、最近/本地/远程分组、切换/新建/删除分支、签出修订、更新/提交/推送入口）与 VCS 更新/提交/推送按钮
+- 左侧提交工具窗口：「更改 / 未进行版本管理的文件」分组、三态复选框、按目录/平铺两种视图、工具栏刷新/查看差异/回滚改动/切换分组
+- 底部提交区：修正（amend）、上次提交选择、提交信息、提交 / 提交并推送、提交选项菜单
+- 丢弃工作区改动（单文件/分组/全部，二次确认）、修正上次提交、推送前预览对话框（分支映射、提交列表、变更文件树）
+- 点击文件查看基于 `@codemirror/merge` 的 Diff：支持并排/统一视图切换、差异上下跳转、提交内文件切换、差异数量
+- 「日志: <分支>」底部工具窗口：左侧 HEAD/本地/远程分支树，中间提交泳道图表格 + 分支/用户/日期筛选，右侧变更文件树与提交详情
 - 原生 `git` CLI 异步调用（不使用 libgit2），所有错误原始输出完整展示
 
 ### 分支冲突处理（F）
@@ -57,9 +61,9 @@
 对话框中附带「在 WebStorm 中打开项目」按钮：自动探测 Windows `webstorm64.exe` / Toolbox 脚本、macOS `webstorm` / Toolbox 脚本 / `open -na "WebStorm.app"`；未找到时复制项目路径并提示。
 
 ### 提交历史（G）
-- WebStorm 风格 Log 视图：SVG 分支泳道图 + 提交列表（标题、分支/标签徽章、作者、相对与绝对时间、短哈希）
-- 分支选择、关键字 / 作者搜索、每页 200 条分页
-- 详情面板展示完整提交信息与变更文件，点击文件查看左右并排 Diff
+- 底部「日志」工具窗口：左侧 HEAD / 本地 / 远程分支树，SVG 分支泳道图 + 提交表格（标题、分支/标签徽章、作者、`YYYY/M/D HH:mm` 日期）
+- 分支选择、关键字 / 作者搜索、日期筛选、每页 200 条分页
+- 右侧详情面板展示变更文件目录树与作者/时间/完整哈希/提交说明，点击文件打开提交 Diff 并可在文件间切换
 
 ## 技术栈
 
@@ -126,6 +130,10 @@ cargo test --manifest-path src-tauri/Cargo.toml   # 运行 Rust 单元测试
 | `Ctrl/Cmd + P` | 模糊查找并打开文件 |
 | `Ctrl/Cmd + S` | 保存当前编辑中的文件 |
 | `Ctrl/Cmd + B` | 显示 / 隐藏侧边栏 |
+| `Ctrl/Cmd + K` | 打开提交面板并聚焦提交信息 |
+| `Ctrl/Cmd + Shift + K` | 打开推送预览对话框 |
+| `Ctrl/Cmd + T` | 更新项目（Pull，merge 或 rebase） |
+| `Ctrl/Cmd + Alt + N` | 新建分支 |
 | `Esc` | 关闭快速打开、弹窗 |
 | 终端内 `Ctrl+Shift+C` / `Cmd+C` | 复制选中内容 |
 | 终端内 `Ctrl/Cmd + V` | 粘贴 |
@@ -153,18 +161,21 @@ balsa/
     └── tauri.conf.json
 ```
 
-## 设计约束（V1）
+## 设计约束
 
-- Git 操作全部通过系统 `git` CLI 异步执行，不引入 libgit2
+完整愿景与防偏离约束见 [VISION.md](VISION.md)（最高优先级，冲突时以其为准）：
+
+- 技术栈锁死：Tauri v2 稳定版 + Rust + React/TS/Tailwind + CodeMirror 6 + `@xterm/xterm`
+- Git 操作全部通过系统 `git` CLI 异步执行，不引入 libgit2 / git2
 - 不常驻 TypeScript 语言服务，按需运行 `tsc` 后立即退出
-- 终端字节流走 `tauri::ipc::Channel`，短间隔合帧，不使用 `emit`
+- 终端字节流走 `tauri::ipc::Channel`，短间隔合帧，不使用 `emit`；默认 DOM 渲染器并限制 `scrollback`；关闭/退出清理整棵进程树
 - 冲突处理不提供三栏合并编辑器
-- V1 不包含：LSP、Changelists、Shelf、交互式 Rebase、Submodule、GPG UI
+- 不做：常驻 `tsserver` / 重型 LSP、代码补全、跳转到定义、智能重构、断点调试器；Changelists、Shelf、交互式 Rebase、Submodule、GPG UI；过度抽象层、插件系统、复杂配置中心；复古密排 UI
 - 错误不吞：Git / tsc 等命令的完整原始输出直接展示
 
 ## 路线图
 
-后续迭代方向与交接说明见 [ROADMAP.md](ROADMAP.md)。
+后续迭代方向与交接说明见 [ROADMAP.md](ROADMAP.md)，产品愿景与红线见 [VISION.md](VISION.md)。
 
 ## 备注
 

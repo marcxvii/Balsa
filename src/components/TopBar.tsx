@@ -6,12 +6,11 @@ import {
   CircleAlert,
   Download,
   ExternalLink,
-  FolderGit2,
   FolderOpen,
   GitBranch,
+  GitCommitVertical,
   Loader2,
   Moon,
-  RefreshCw,
   Sun,
   Terminal,
   Upload,
@@ -19,15 +18,20 @@ import {
 } from "lucide-react";
 import { basename } from "../lib/fileActions";
 import {
-  doFetch,
+  closeBranchMenu,
   doPull,
-  doPush,
+  openBranchMenu,
+  openCommitPanel,
   openConflictFromStatus,
   openInWebStorm,
+  openPushDialog,
 } from "../lib/gitActions";
 import { closeProject, openProject } from "../lib/projectActions";
-import { useApp, type PullMode } from "../lib/store";
+import { useApp } from "../lib/store";
+import { BranchMenu } from "./BranchMenu";
 import { pickProjectFolder } from "./Welcome";
+
+const isWindows = typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent);
 
 function OperationBadge({ operation }: { operation: string | null }) {
   if (!operation) return null;
@@ -41,7 +45,7 @@ function OperationBadge({ operation }: { operation: string | null }) {
           : operation === "revert"
             ? "Revert 中"
             : operation;
-  return <span className="badge badge-danger">{label}</span>;
+  return <span className="badge badge-danger h-[18px] px-1.5 text-[10px]">{label}</span>;
 }
 
 export function TopBar() {
@@ -50,19 +54,33 @@ export function TopBar() {
   const recent = useApp((s) => s.recentProjects);
   const gitStatus = useApp((s) => s.gitStatus);
   const gitBusy = useApp((s) => s.gitBusy);
-  const pullMode = useApp((s) => s.pullMode);
-  const setPullMode = useApp((s) => s.setPullMode);
+  const branchMenuOpen = useApp((s) => s.branchMenuOpen);
   const theme = useApp((s) => s.theme);
   const setTheme = useApp((s) => s.setTheme);
   const bottomVisible = useApp((s) => s.bottomVisible);
   const bottomTab = useApp((s) => s.bottomTab);
   const tabs = useApp((s) => s.tabs);
+  const activeTabId = useApp((s) => s.activeTabId);
   const terminals = useApp((s) => s.terminals);
   const confirmAction = useApp((s) => s.confirmAction);
   const patch = useApp((s) => s.patch);
   const [menuOpen, setMenuOpen] = useState(false);
 
   const busy = !!gitBusy;
+  const st = gitStatus;
+  const isRepo = !!st?.is_repo;
+
+  const activeTab = tabs.find((t) => t.id === activeTabId) ?? null;
+  let centerTitle = "";
+  if (activeTab) {
+    if (activeTab.kind === "file" && projectRoot) {
+      const sep = isWindows ? "\\" : "/";
+      const abs = `${projectRoot.replace(/[\\/]+$/, "")}${sep}${activeTab.path.replace(/\//g, sep)}`;
+      centerTitle = `${activeTab.title} [${abs}]`;
+    } else {
+      centerTitle = activeTab.title;
+    }
+  }
 
   const handleCloseProject = async () => {
     const dirty = tabs.some((t) => t.kind === "file" && t.content !== t.savedContent);
@@ -80,19 +98,21 @@ export function TopBar() {
     closeProject();
   };
 
-  const st = gitStatus;
-  const isRepo = !!st?.is_repo;
-
   return (
-    <header className="relative z-20 flex h-[42px] shrink-0 items-center gap-2 border-b border-border bg-panel px-2">
+    <header className="relative z-30 flex h-[40px] shrink-0 items-center gap-1.5 border-b border-border bg-panel px-2">
       {/* Project switcher */}
       <div className="relative flex items-center">
         <button
-          className="btn btn-ghost btn-sm h-7 max-w-[230px] px-2"
-          onClick={() => setMenuOpen((v) => !v)}
+          className="btn btn-ghost btn-sm h-7 max-w-[210px] px-1.5"
+          onClick={() => {
+            closeBranchMenu();
+            setMenuOpen((v) => !v);
+          }}
           title={projectRoot ?? ""}
         >
-          <FolderGit2 size={14} className="shrink-0 text-accent" />
+          <span className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[4px] bg-accent/15 text-[10px] font-bold text-accent">
+            {projectName ? projectName.slice(0, 1).toUpperCase() : "B"}
+          </span>
           <span className="truncate font-medium">{projectName}</span>
           <ChevronDown size={13} className="shrink-0 text-muted" />
         </button>
@@ -100,12 +120,12 @@ export function TopBar() {
           <>
             <div className="fixed inset-0 z-30" onClick={() => setMenuOpen(false)} />
             <div
-              className="fade-in absolute left-0 top-full z-40 mt-1 w-[320px] rounded-lg border border-border bg-elev py-1"
+              className="fade-in absolute left-0 top-full z-40 mt-1 w-[330px] rounded-lg border border-border bg-elev py-1"
               style={{ boxShadow: "var(--shadow)" }}
             >
+              <div className="px-3 pb-1 pt-1.5 text-[11px] font-medium text-muted">打开项目</div>
               {recent.length > 0 && (
                 <>
-                  <div className="px-3 pb-1 pt-1.5 text-[11px] text-muted">最近项目</div>
                   {recent.slice(0, 8).map((p) => (
                     <button
                       key={p}
@@ -118,10 +138,12 @@ export function TopBar() {
                         if (p !== projectRoot) void openProject(p);
                       }}
                     >
-                      <FolderGit2 size={13} className="shrink-0 text-muted" />
-                      <span className="shrink-0 text-[12.5px]">{basename(p)}</span>
-                      <span className="ml-auto min-w-0 truncate font-mono text-[10.5px] text-muted">
-                        {p}
+                      <span className="flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[4px] bg-accent/15 text-[10px] font-bold text-accent">
+                        {(basename(p) || "P").slice(0, 1).toUpperCase()}
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-[12.5px]">{basename(p)}</span>
+                        <span className="block truncate font-mono text-[10.5px] text-muted">{p}</span>
                       </span>
                     </button>
                   ))}
@@ -164,86 +186,97 @@ export function TopBar() {
         )}
       </div>
 
-      {/* Git controls */}
-      {isRepo && st ? (
-        <div className="flex min-w-0 flex-1 items-center justify-center gap-2">
-          <div className="flex min-w-0 items-center gap-1.5 rounded-md border border-border bg-elev px-2 py-[3px] text-[12px]">
-            <GitBranch size={13} className="shrink-0 text-accent" />
-            <span className="max-w-[180px] truncate font-medium" title={st.branch ?? ""}>
-              {st.detached ? "游离 HEAD" : (st.branch ?? "—")}
-            </span>
-            {st.upstream && (
-              <span className="hidden max-w-[170px] truncate text-[11.5px] text-muted lg:inline" title={st.upstream}>
-                → {st.upstream}
-              </span>
-            )}
+      {/* Branch widget + VCS actions */}
+      {isRepo && st && (
+        <div className="relative flex items-center gap-0.5">
+          <button
+            className={`btn btn-ghost btn-sm h-7 max-w-[220px] gap-1.5 px-1.5 ${
+              branchMenuOpen ? "bg-hover text-primary" : ""
+            }`}
+            title={
+              st.upstream
+                ? `当前分支：${st.branch ?? "游离 HEAD"}\n上游分支：${st.upstream}`
+                : `当前分支：${st.branch ?? "游离 HEAD"}（未设置上游分支）`
+            }
+            onClick={() => {
+              setMenuOpen(false);
+              if (branchMenuOpen) closeBranchMenu();
+              else openBranchMenu(false);
+            }}
+          >
+            <GitBranch size={14} className="shrink-0 text-accent" />
+            <span className="truncate font-medium">{st.detached ? "游离 HEAD" : (st.branch ?? "—")}</span>
             {st.ahead > 0 && (
-              <span className="badge badge-ok" title={`领先远端 ${st.ahead} 个提交`}>
+              <span className="flex shrink-0 items-center text-[11px] text-ok" title={`领先远端 ${st.ahead} 个提交`}>
                 <ArrowUp size={10} />
                 {st.ahead}
               </span>
             )}
             {st.behind > 0 && (
-              <span className="badge badge-warn" title={`落后远端 ${st.behind} 个提交`}>
+              <span className="flex shrink-0 items-center text-[11px] text-warn" title={`落后远端 ${st.behind} 个提交`}>
                 <ArrowDown size={10} />
                 {st.behind}
               </span>
             )}
-          </div>
+            <ChevronDown size={13} className="shrink-0 text-muted" />
+          </button>
+          {branchMenuOpen && <div className="fixed inset-0 z-40" onClick={() => closeBranchMenu()} />}
+          <BranchMenu />
+        </div>
+      )}
+
+      {isRepo && st && (
+        <div className="flex shrink-0 items-center gap-0.5">
+          <button
+            className="icon-btn h-7 w-7"
+            onClick={() => void doPull()}
+            disabled={busy}
+            title="更新项目 (Ctrl+T)"
+          >
+            {gitBusy === "pull" ? <Loader2 size={15} className="spin" /> : <Download size={15} />}
+          </button>
+          <button
+            className="icon-btn h-7 w-7"
+            onClick={() => openCommitPanel()}
+            disabled={busy}
+            title="提交… (Ctrl+K)"
+          >
+            <GitCommitVertical size={16} />
+          </button>
+          <button
+            className="icon-btn h-7 w-7"
+            onClick={() => void openPushDialog("push")}
+            disabled={busy}
+            title="推送… (Ctrl+Shift+K)"
+          >
+            {gitBusy === "push" ? <Loader2 size={15} className="spin" /> : <Upload size={15} />}
+          </button>
           <OperationBadge operation={st.operation} />
           {st.conflicted.length > 0 && (
             <button
-              className="btn btn-xs border-danger text-danger hover:bg-danger-bg"
+              className="btn btn-xs ml-0.5 border-danger text-danger hover:bg-danger-bg"
               onClick={openConflictFromStatus}
               title="存在冲突文件，点击选择覆盖策略"
             >
               <CircleAlert size={12} />
-              冲突 {st.conflicted.length} · 处理
+              冲突 {st.conflicted.length}
             </button>
           )}
-          <div className="flex items-center gap-1">
-            <button className="btn btn-sm" onClick={() => void doFetch()} disabled={busy} title="git fetch --all --prune">
-              {gitBusy === "fetch" ? <Loader2 size={12} className="spin" /> : <RefreshCw size={12} />}
-              Fetch
-            </button>
-            <div className="flex h-6 items-center overflow-hidden rounded-md border border-border bg-elev">
-              <button
-                className="flex h-full items-center gap-1 px-2 text-[11.5px] text-primary hover:bg-hover disabled:opacity-45"
-                onClick={() => void doPull()}
-                disabled={busy}
-                title={pullMode === "rebase" ? "git pull --rebase" : "git pull --no-rebase --no-edit"}
-              >
-                {gitBusy === "pull" ? <Loader2 size={12} className="spin" /> : <Download size={12} />}
-                Pull
-              </button>
-              <select
-                className="h-full cursor-pointer border-l border-border bg-elev px-1 text-[11px] text-secondary outline-none"
-                value={pullMode}
-                onChange={(e) => setPullMode(e.target.value as PullMode)}
-                disabled={busy}
-                title="Pull 方式"
-              >
-                <option value="merge">merge</option>
-                <option value="rebase">rebase</option>
-              </select>
-            </div>
-            <button className="btn btn-sm btn-primary" onClick={() => void doPush()} disabled={busy} title="git push">
-              {gitBusy === "push" ? <Loader2 size={12} className="spin" /> : <Upload size={12} />}
-              Push
-            </button>
-          </div>
-        </div>
-      ) : (
-        <div className="flex-1 text-center text-[12px] text-muted">
-          {gitStatus && !gitStatus.is_repo ? "当前目录不是 Git 仓库" : ""}
         </div>
       )}
+
+      {/* Center title (active editor / diff tab) */}
+      <div className="min-w-0 flex-1 px-2 text-center">
+        <span className="inline-block max-w-full truncate text-[12.5px] text-secondary" title={centerTitle}>
+          {centerTitle}
+        </span>
+      </div>
 
       {/* Right actions */}
       <div className="flex shrink-0 items-center gap-0.5">
         <button
           className={`icon-btn ${bottomVisible && bottomTab === "terminal" ? "bg-accent-bg text-accent" : ""}`}
-          title="切换底部终端面板"
+          title="终端工具窗口"
           onClick={() => {
             if (bottomVisible && bottomTab === "terminal") patch({ bottomVisible: false });
             else patch({ bottomVisible: true, bottomTab: "terminal" });

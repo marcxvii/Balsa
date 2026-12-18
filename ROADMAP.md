@@ -1,12 +1,12 @@
 # Balsa 路线图
 
-> 给后续开发窗口的交接文档。V1（模块 A–G）已完成并推送，以下是待验证项、后续迭代方向和非目标。
+> 给后续开发窗口的交接文档。**动手前必读 [VISION.md](VISION.md)**（核心愿景与防偏离约束，优先级高于本路线图）。V1（模块 A–G）已完成，以下是待验证项、后续迭代方向和非目标；本路线图不得偏离 `VISION.md` 的 6 项核心体验与红线。
 
 ## 当前状态
 
-- **已完成**：模块 A 项目/文件/搜索/编辑器、B 按需 tsc 类型检查、C 内置 PTY 终端、D 包管理与脚本、E Git 提交/推送/Diff、F 冲突三选一处理、G 提交历史泳道图
-- **已验证**：`tsc --noEmit`、`vite build`、`cargo check` / `cargo test`（4 个单测）/ `cargo build`、`tauri build` 产包；界面冒烟验证过打开项目、文件树、快速打开、编辑器、脚本面板、内置终端
-- **尚未在真实界面里实测**：Git 提交面板、Log 泳道图、冲突处理对话框（含 `--force-with-lease` 被拒分支）、WebStorm 唤起、Umi 缺失 `src/.umi` 提示、monorepo 多 `package.json`、`setup.exe` 安装/卸载流程
+- **已完成**：模块 A 项目/文件/搜索/编辑器、B 按需 tsc 类型检查、C 内置 PTY 终端、D 包管理与脚本、E Git 提交/推送/Diff、F 冲突三选一处理、G 提交历史泳道图；Git 界面按 WebStorm New UI 重构（左侧提交工具窗口、顶栏项目/分支弹层与 VCS 按钮、推送预览对话框、底部 Git/日志工具窗口、Diff 工具栏与并排/统一视图）；新增丢弃改动、修正上次提交（amend）、分支切换/新建/删除/签出修订
+- **已验证**：`tsc --noEmit`、`vite build`、`cargo test`（6 个单测）通过；界面冒烟验证过打开项目、文件树、快速打开、编辑器、脚本面板、内置终端；WebStorm 风格 Git 界面已在实际 dev 窗口里确认浅色主题下的提交面板、顶栏与 Diff 工具栏正常渲染（日志底部工具窗口、分支弹层、推送对话框、丢弃/分支操作尚未实点）
+- **尚未在真实界面里实测**：底部日志工具窗口、分支弹层、推送对话框、丢弃改动/新建删除分支/amend、Log 泳道图、冲突处理对话框（含 `--force-with-lease` 被拒分支）、WebStorm 唤起、Umi 缺失 `src/.umi` 提示、monorepo 多 `package.json`、`setup.exe` 安装/卸载流程
 
 ## 开发速查
 
@@ -22,18 +22,32 @@ cargo test --manifest-path src-tauri/Cargo.toml
 - 绿色版 `balsa.exe` 需要与 `WebView2Loader.dll` 同目录（安装包会自动带上）
 - 调试窗口与安装版各自独立存储（localStorage 按 origin 隔离）
 
-### 必须守住的 V1 约束
+### 必须守住的约束（与 `VISION.md` 同步）
 
+- 技术栈锁死：Tauri v2 稳定版 + Rust + React/TS/Tailwind + CodeMirror 6 + `@xterm/xterm`
 - Git 一律走系统 `git` CLI 异步执行，**不引入 libgit2 / git2**
 - 不常驻语言服务，`tsc --noEmit --pretty false` 按需运行后退出
-- 终端输出走 `tauri::ipc::Channel` 原始字节 + 短间隔合帧，不用 `emit`
-- Windows 后台子进程 `CREATE_NO_WINDOW = 0x08000000`；关闭/退出终止整棵 PTY 进程树
+- 终端输出走 `tauri::ipc::Channel` 原始字节 + 短间隔合帧，不用 `emit`；默认 DOM 渲染器，限制 `scrollback`；关闭/退出清理整棵 PTY 进程树
+- Windows 后台子进程 `CREATE_NO_WINDOW = 0x08000000`
 - 破坏性 Git 操作必须二次确认；错误不吞，展示完整原始输出
-- 冲突处理不做三栏合并编辑器；不做持续 CSS/SVG 动画
+- 不加持续的无意义 CSS/SVG 动画
+- `src-tauri/Cargo.toml` 的 `crate-type` 必须是 `["staticlib", "rlib"]`（见开发速查）
 
-### 非目标（除非重新立项，否则不要做）
+### 非目标（硬性红线，除非用户明确重新立项，否则严禁自行实现）
 
-LSP、Changelists、Shelf、交互式 Rebase、Submodule UI、GPG UI、三栏合并编辑器
+- 三栏冲突合并编辑器
+- 常驻 `tsserver` / 重型 LSP、代码补全、跳转到定义、智能重构、断点调试器
+- Changelists、Shelf（含 Stash 类暂存功能）、交互式 Rebase、Submodule 管理、GPG 图形化配置
+- 为“未来扩展性”提前堆砌的过度抽象层、插件系统、复杂配置中心
+- 界面复古化（照搬 WebStorm 老旧灰框密排风格）；保持现代、克制、高可读性
+
+### 动手前自检（防跑偏 3 问，详见 `VISION.md` 第 5 节）
+
+1. 这个改动是否直接服务于 6 项核心体验？
+2. 它会不会明显增加内存占用、常驻进程、编译复杂度或维护成本？
+3. 它有没有撞上非目标红线？
+
+第 1 题为“否”，或第 2、3 题为“是”——**立刻停下，先征求用户确认，不要自行实现**。大需求按 Milestone 分阶段推进，每阶段通过检查后停下等确认。
 
 ---
 
@@ -51,38 +65,40 @@ LSP、Changelists、Shelf、交互式 Rebase、Submodule UI、GPG UI、三栏合
 - [ ] 实际跑一遍 `setup.exe` 安装 → 启动 → 卸载（确认开始菜单/桌面快捷方式、WebView2Loader.dll 齐全）
 - [ ] 验证 WebStorm 唤起失败时的兜底（复制路径 + 提示）
 
-## Phase 1：日常体验打磨（V1.1）
+## Phase 1：日常体验打磨（V1.1，全部限定在 6 项核心体验内）
 
-- [ ] **丢弃改动**：单文件/整个目录/全部「撤销工作区修改」，带危险确认
-- [ ] **分支操作**：顶栏切换分支、新建分支、删除本地分支（带确认）
-- [ ] **Stash**：保存/列表/应用/弹出（可选，看实际使用频率）
+- [x] **丢弃改动**：单文件/整个目录/全部「撤销工作区修改」，带危险确认（提交面板工具栏回滚按钮 + 右键菜单 → `git_discard`）
+- [x] **分支操作**：顶栏分支弹层搜索、切换本地/远程分支、新建分支、删除本地分支、签出修订（带确认），更新项目/提交/推送/获取全部远端快捷入口
 - [ ] **编辑器增强**：文件内查找替换（`@codemirror/search` 已装）、跳转行号、多光标/撤销体验检查、大文件性能
 - [ ] **问题面板**：点击问题后编辑器滚动定位高亮、按严重级别筛选
 - [ ] **终端**：退出码提示、命令历史/粘贴保护确认、终端内查找
 - [ ] **搜索面板**：包含/排除路径模式、仅已打开文件过滤
-- [ ] **设置面板**：默认 Shell、主题、tsc 自动检查默认值、字体大小
+- [ ] **设置面板**：仅保留与核心体验相关的轻量项（默认 Shell、主题、tsc 自动检查默认值、字体大小）；不做复杂配置中心
 - [ ] 快捷键补齐：切换底部面板、切换侧栏 Tab、放大/缩小、关闭当前标签
 
-## Phase 2：分发与自更新
+## Phase 2：分发与发布维护（不新增产品模块）
 
 - [ ] GitHub Actions：push tag / main 时自动 `tauri build`，把安装包附到 GitHub Release
 - [ ] Tauri 官方 `updater` 插件：签名密钥、`latest.json` 指向 Release，应用内「检查更新 → 下载 → 重启」
 - [ ] 版本号单一来源：`package.json`、`Cargo.toml`、`tauri.conf.json` 同步脚本
 - [ ] CI 里跑 `npm run typecheck`、`cargo test`、`cargo clippy`
 
-## Phase 3：进阶效率（按需）
+## Phase 3：候选探索（不在 6 项核心体验内，动手前必须先向用户确认并重新立项）
 
-- [ ] 多根目录工作区 / 最近项目快速切换优化
-- [ ] 命令面板（统一入口：打开文件、搜索、跑脚本、切分支、切主题）
-- [ ] 按 hunk 暂存/还原（解析 `git diff` 补丁块）
-- [ ] 文件内「在提交历史中查看 / 逐行 Blame」
-- [ ] 通知系统：脚本运行结束、tsc 检查完成的后台提示
-- [ ] 可选的「内置 Agent 快捷命令」：把常用终端命令（如启动 AI CLI）做成一键面板
+以下条目只是候选想法，**不得自行推进**；用户确认立项前不要开始实现：
+
+- [ ] 多根目录工作区（可能增加复杂度，需先确认）
+- [ ] 命令面板（统一入口：打开文件、搜索、跑脚本、切分支、切主题；需先确认）
+- [ ] 按 hunk 暂存/还原（解析 `git diff` 补丁块；需先确认）
+- [ ] 文件内「在提交历史中查看 / 逐行 Blame」（需先确认）
+- [ ] 通知系统：脚本运行结束、tsc 检查完成的后台提示（需先确认）
+- [ ] 可选的「内置 Agent 快捷命令」：把常用终端命令（如启动 AI CLI）做成一键面板（需先确认）
 
 ---
 
 ## 交接约定
 
-- 每个方向单独开窗口推进，开工前先 `git pull`，完成后跑 `npm run typecheck` 与 `cargo test` 再提交推送
+- 每个方向单独开窗口推进，开工前先读 `VISION.md` 并 `git pull`，完成后跑 `npm run typecheck` 与 `cargo test` 再提交推送
 - 改动涉及新增 Tauri 命令时：在 `src-tauri/src/lib.rs` 注册，并同步更新 `src/lib/api.ts` 与 `src/types.ts`
 - 界面改动优先用 `npm run app:dev` 实测，不要只看类型检查通过就收工
+- 新需求先过 `VISION.md` 第 5 节自检 3 问；命中红线或超出 6 项核心体验时先停下征求用户确认

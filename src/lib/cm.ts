@@ -17,7 +17,7 @@ import {
   syntaxHighlighting,
 } from "@codemirror/language";
 import { lintGutter, setDiagnostics, type Diagnostic as CmLintDiagnostic } from "@codemirror/lint";
-import { MergeView } from "@codemirror/merge";
+import { getChunks, MergeView, unifiedMergeView, type Chunk } from "@codemirror/merge";
 import {
   Compartment,
   EditorState,
@@ -285,6 +285,76 @@ export function createMergeView(parent: HTMLElement, diff: DiffResult): MergeVie
     highlightChanges: true,
     gutter: true,
   });
+}
+
+export type DiffViewMode = "split" | "unified";
+
+export interface DiffViewController {
+  mode: DiffViewMode;
+  chunkCount(): number;
+  gotoChunk(index: number): void;
+  destroy(): void;
+}
+
+export function createUnifiedDiffView(parent: HTMLElement, diff: DiffResult): EditorView {
+  return new EditorView({
+    parent,
+    state: EditorState.create({
+      doc: diff.modified,
+      extensions: [
+        ...diffEditorExtensions(diff.path),
+        unifiedMergeView({
+          original: diff.original,
+          highlightChanges: true,
+          gutter: true,
+          mergeControls: false,
+          syntaxHighlightDeletions: false,
+        }),
+      ],
+    }),
+  });
+}
+
+export function createDiffController(
+  parent: HTMLElement,
+  diff: DiffResult,
+  mode: DiffViewMode,
+): DiffViewController {
+  if (mode === "unified") {
+    const view = createUnifiedDiffView(parent, diff);
+    const chunks = (): readonly Chunk[] => getChunks(view.state)?.chunks ?? [];
+    return {
+      mode,
+      chunkCount: () => chunks().length,
+      gotoChunk(index: number) {
+        const cs = chunks();
+        if (cs.length === 0) return;
+        const c = cs[((index % cs.length) + cs.length) % cs.length];
+        const pos = Math.min(c.fromB, view.state.doc.length);
+        view.dispatch({
+          selection: { anchor: pos },
+          effects: EditorView.scrollIntoView(pos, { y: "center" }),
+        });
+      },
+      destroy: () => view.destroy(),
+    };
+  }
+  const merge = createMergeView(parent, diff);
+  return {
+    mode,
+    chunkCount: () => merge.chunks.length,
+    gotoChunk(index: number) {
+      const cs = merge.chunks;
+      if (cs.length === 0) return;
+      const c = cs[((index % cs.length) + cs.length) % cs.length];
+      const pos = Math.min(c.fromB, merge.b.state.doc.length);
+      merge.b.dispatch({
+        selection: { anchor: pos },
+        effects: EditorView.scrollIntoView(pos, { y: "center" }),
+      });
+    },
+    destroy: () => merge.destroy(),
+  };
 }
 
 export function toCmDiagnostics(state: EditorState, diags: Diagnostic[]): CmLintDiagnostic[] {

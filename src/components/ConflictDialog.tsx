@@ -285,7 +285,7 @@ export function ConflictDialog() {
                 远端分支已有新提交，--force-with-lease 被拒绝
               </h3>
               <div className="mt-3 rounded-lg border border-warn/50 bg-warn-bg px-3.5 py-3 text-[12.5px] leading-relaxed text-primary selectable">
-                远端分支出现了本地尚未获取的新提交。为避免误覆盖他人的提交，请先 Fetch 并核对远端与本地差异（可结合「输出」面板与 Git 日志），确认无误后再重新选择用本地覆盖远程。
+                远端分支出现了本地尚未获取的新提交。为避免误覆盖他人的提交，请先 Fetch 并核对远端与本地差异（可结合底部 Git / 日志面板与提交历史），确认无误后再重新选择用本地覆盖远程。
                 {conflict.message && conflict.message !== "" ? (
                   <div className="mt-2 text-[12px] text-secondary">{conflict.message}</div>
                 ) : null}

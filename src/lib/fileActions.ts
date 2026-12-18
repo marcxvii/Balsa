@@ -1,7 +1,7 @@
 import { api } from "./api";
 import { dropEditorCache } from "./cm";
 import { getState, nextTabId, type EditorTab } from "./store";
-import type { DiffResult } from "../types";
+import type { DiffNavInfo, DiffResult } from "../types";
 import { scheduleTscCheck, shouldRerunTscForPath } from "./tscActions";
 
 const isWindows = typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent);
@@ -61,14 +61,12 @@ export async function openFile(
       jumpSeq: existing.jumpSeq + 1,
     });
     getState().activateTab(existing.id);
-    if (getState().mainView !== "editor") getState().patch({ mainView: "editor" });
     return;
   }
 
   const id = nextTabId("file");
   const tab = makeFileTab(id, norm, opts.line ?? null, opts.column ?? null);
   getState().addTab(tab);
-  if (getState().mainView !== "editor") getState().patch({ mainView: "editor" });
 
   try {
     const res = await api.readFile(s.projectRoot, norm);
@@ -86,11 +84,16 @@ export async function openFile(
   }
 }
 
-export function openDiffTab(title: string, diff: DiffResult, key: string): void {
+export function openDiffTab(
+  title: string,
+  diff: DiffResult,
+  key: string,
+  nav?: DiffNavInfo | null,
+): void {
   const id = `diff:${key}`;
   const s = getState();
   if (s.tabs.some((t) => t.id === id)) {
-    getState().patchTab(id, { diff, loading: false, error: null });
+    getState().patchTab(id, { title, diff, diffNav: nav ?? null, loading: false, error: null });
     getState().activateTab(id);
   } else {
     getState().addTab({
@@ -108,12 +111,12 @@ export function openDiffTab(title: string, diff: DiffResult, key: string): void 
       externalChange: false,
       externalContent: null,
       diff,
+      diffNav: nav ?? null,
       jumpLine: null,
       jumpColumn: null,
       jumpSeq: 0,
     });
   }
-  getState().patch({ mainView: "editor" });
 }
 
 export async function saveTab(tabId: string): Promise<boolean> {

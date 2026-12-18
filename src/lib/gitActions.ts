@@ -1,7 +1,7 @@
 import { api } from "./api";
 import { basename, normalizePath, openDiffTab, refreshLoadedDirs, reloadOpenTabsFromDisk } from "./fileActions";
 import { refreshPackages } from "./packagesActions";
-import { closedConflict, getState, type ConflictState } from "./store";
+import { closedConflict, closedPushDialog, getState, type ConflictState, type PushDialogState } from "./store";
 import { runTscCheck } from "./tscActions";
 import type { CommitFile, CommitInfo, GitFile, GitOpResult, GitStatus } from "../types";
 
@@ -66,6 +66,328 @@ export function scheduleGitRefresh(delay = 450): void {
   gitDebounce = window.setTimeout(() => {
     void refreshGit();
   }, delay);
+}
+
+// ---------- Tool window / branch menu helpers ----------
+
+export function openCommitPanel(): void {
+  const s = getState();
+  getState().patch({
+    sidebarHidden: false,
+    sidebarView: "git",
+    commitPanelFocusSeq: s.commitPanelFocusSeq + 1,
+  });
+}
+
+export function openLogTab(): void {
+  const s = getState();
+  const targetHeight = Math.max(s.bottomHeight, Math.min(560, Math.round(window.innerHeight * 0.52)));
+  getState().patch({
+    logTabOpen: true,
+    bottomVisible: true,
+    bottomTab: "log",
+    bottomHeight: targetHeight,
+  });
+  if (s.logCommits.length === 0 && !s.logLoading) {
+    void loadBranches();
+    void loadLog(true);
+  }
+}
+
+export function closeLogTab(): void {
+  const s = getState();
+  getState().patch({
+    logTabOpen: false,
+    ...(s.bottomTab === "log" ? { bottomTab: s.gitOutput.output ? ("output" as const) : ("terminal" as const) } : {}),
+  });
+}
+
+export function openBranchMenu(creating = false): void {
+  getState().patch({ branchMenuOpen: true, branchMenuCreating: creating });
+}
+
+export function closeBranchMenu(): void {
+  getState().patch({ branchMenuOpen: false, branchMenuCreating: false });
+}
+
+const RECENT_BRANCH_KEY = "balsa.recentBranches";
+
+export function loadRecentBranches(): string[] {
+  try {
+    const raw = localStorage.getItem(RECENT_BRANCH_KEY);
+    const list = raw ? (JSON.parse(raw) as unknown) : [];
+    return Array.isArray(list) ? list.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function pushRecentBranch(name: string): void {
+  const next = [name, ...loadRecentBranches().filter((b) => b !== name)].slice(0, 8);
+  try {
+    localStorage.setItem(RECENT_BRANCH_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage failures
+  }
+}
+
+// ---------- Push dialog ----------
+
+export function patchPushDialog(partial: Partial<PushDialogState>): void {
+  getState().patch({ pushDialog: { ...getState().pushDialog, ...partial } });
+}
+
+export function closePushDialog(): void {
+  if (getState().gitBusy) return;
+  getState().patch({ pushDialog: { ...closedPushDialog } });
+}
+
+export async function openPushDialog(mode: PushDialogState["mode"] = "push"): Promise<void> {
+  const s = getState();
+  const root = s.projectRoot;
+  const st = s.gitStatus;
+  if (!root || !st?.is_repo || s.gitBusy) return;
+  const branch = st.branch ?? "";
+  const remote = st.remote_name ?? "origin";
+  const targetBranch = st.upstream && st.upstream.includes("/") ? st.upstream.split("/").slice(1).join("/") : branch;
+
+  if (mode === "commit-push") {
+    const message = s.commitMessage.trim();
+    const files = st.files ?? [];
+    if (!message) {
+      getState().toast("请输入 Commit Message", "info");
+      return;
+    }
+    const selected = files.filter((f) => !s.gitUnselected[f.path]);
+    if (files.length === 0) {
+      getState().toast("没有可提交的变更", "info");
+      return;
+    }
+    if (selected.length === 0) {
+      getState().toast("请先勾选要提交的文件", "info");
+      return;
+    }
+    const commitFiles: CommitFile[] = selected.map((f) => ({
+      status: f.conflicted ? "M" : f.status === "?" ? "A" : f.status,
+      path: f.path,
+      old_path: f.orig_path,
+    }));
+    getState().patch({
+      pushDialog: {
+        ...closedPushDialog,
+        open: true,
+        mode,
+        branch: branch || "HEAD",
+        remote,
+        targetBranch: branch || "HEAD",
+        commits: [
+          {
+            hash: "",
+            short_hash: "",
+            parents: [],
+            author: "",
+            email: "",
+            date: new Date().toISOString(),
+            subject: message,
+            refs: [],
+          },
+        ],
+        files: commitFiles,
+      },
+    });
+    return;
+  }
+
+  if (!branch) {
+    getState().toast("当前处于分离头指针状态或尚无提交，无法 Push", "info");
+    return;
+  }
+  getState().patch({
+    pushDialog: {
+      ...closedPushDialog,
+      open: true,
+      mode: "push",
+      loading: true,
+      branch,
+      remote,
+      targetBranch,
+      commits: [],
+      files: [],
+    },
+  });
+  try {
+    const ahead = Math.max(1, Math.min(st.ahead || 1, 20));
+    const commits = await api.gitLog(root, { branch, limit: ahead });
+    const details = await Promise.all(
+      commits.slice(0, 4).map((c) => api.gitShowCommit(root, c.hash).catch(() => null)),
+    );
+    if (getState().projectRoot !== root || !getState().pushDialog.open) return;
+    const files: CommitFile[] = [];
+    for (const d of details) {
+      if (!d) continue;
+      for (const f of d.files) {
+        if (!files.some((x) => x.path === f.path)) files.push(f);
+      }
+    }
+    patchPushDialog({ loading: false, commits, files });
+  } catch (e) {
+    if (getState().projectRoot !== root || !getState().pushDialog.open) return;
+    patchPushDialog({ loading: false, error: String(e) });
+  }
+}
+
+export async function confirmPushDialog(): Promise<void> {
+  const d = getState().pushDialog;
+  if (!d.open || getState().gitBusy) return;
+  const mode = d.mode;
+  getState().patch({ pushDialog: { ...closedPushDialog } });
+  if (mode === "commit-push") await doCommit(true);
+  else await doPush();
+}
+
+// ---------- Discard / branches ----------
+
+export async function doDiscard(files: GitFile[]): Promise<void> {
+  const s = getState();
+  const root = s.projectRoot;
+  if (!root || s.gitBusy || files.length === 0) return;
+  const untrackedCount = files.filter((f) => f.untracked).length;
+  const names = files.slice(0, 8).map((f) => f.path);
+  const more = files.length > 8 ? `\n… 等共 ${files.length} 个文件` : "";
+  const ok = await getState().confirmAction({
+    title: "撤销更改？",
+    message: `将丢弃以下文件的工作区修改，且无法通过 Git 恢复：\n${names.join("\n")}${more}${
+      untrackedCount > 0 ? `\n其中 ${untrackedCount} 个未跟踪文件会从磁盘删除。` : ""
+    }`,
+    confirmLabel: "撤销更改",
+    danger: true,
+  });
+  if (!ok) return;
+  getState().patch({ gitBusy: "discard" });
+  try {
+    const res = await api.gitDiscard(
+      root,
+      files.map((f) => ({ path: f.path, origPath: f.orig_path, untracked: f.untracked })),
+    );
+    setOutput("撤销更改", res);
+    await refreshGit();
+    void refreshLoadedDirs();
+    await reloadOpenTabsFromDisk(true);
+    void refreshPackages();
+    if (getState().tsAuto) void runTscCheck();
+    refreshLogIfLoaded();
+    if (res.ok) {
+      getState().toast(`已撤销 ${files.length} 个文件的更改`, "success");
+    } else {
+      showOutputTab();
+      getState().toast(res.message || "撤销更改失败", "error");
+    }
+  } catch (e) {
+    getState().toast(`撤销更改失败: ${e}`, "error");
+  } finally {
+    getState().patch({ gitBusy: null });
+  }
+}
+
+export async function checkoutBranch(target: string, remote = false): Promise<void> {
+  const s = getState();
+  const root = s.projectRoot;
+  if (!root || s.gitBusy) return;
+  getState().patch({ gitBusy: "checkout", branchMenuOpen: false, branchMenuCreating: false });
+  try {
+    const res = await api.gitCheckout(root, target, remote);
+    setOutput(remote ? `git checkout --track ${target}` : `git checkout ${target}`, res);
+    const st = await refreshGit();
+    void loadBranches();
+    refreshLogIfLoaded();
+    if (res.ok) {
+      pushRecentBranch(st?.branch ?? target);
+      await refreshLoadedDirs();
+      await reloadOpenTabsFromDisk(true);
+      void refreshPackages();
+      if (getState().tsAuto) void runTscCheck();
+      getState().toast(res.message || `已切换到 ${target}`, "success");
+    } else {
+      showOutputTab();
+      getState().toast(res.message || "切换分支失败", "error");
+    }
+  } catch (e) {
+    getState().toast(`切换分支失败: ${e}`, "error");
+  } finally {
+    getState().patch({ gitBusy: null });
+  }
+}
+
+export async function createBranch(name: string): Promise<void> {
+  const s = getState();
+  const root = s.projectRoot;
+  const trimmed = name.trim();
+  if (!root || s.gitBusy || !trimmed) return;
+  getState().patch({ gitBusy: "branch" });
+  try {
+    const res = await api.gitCreateBranch(root, trimmed, true);
+    setOutput(`git checkout -b ${trimmed}`, res);
+    const st = await refreshGit();
+    void loadBranches();
+    refreshLogIfLoaded();
+    if (res.ok) {
+      pushRecentBranch(st?.branch ?? trimmed);
+      getState().patch({ branchMenuOpen: false, branchMenuCreating: false });
+      getState().toast(res.message || `已创建分支 ${trimmed}`, "success");
+    } else {
+      showOutputTab();
+      getState().toast(res.message || "创建分支失败", "error");
+    }
+  } catch (e) {
+    getState().toast(`创建分支失败: ${e}`, "error");
+  } finally {
+    getState().patch({ gitBusy: null });
+  }
+}
+
+export async function deleteBranch(name: string): Promise<void> {
+  const s = getState();
+  const root = s.projectRoot;
+  if (!root || s.gitBusy) return;
+  getState().patch({ branchMenuOpen: false });
+  const ok = await getState().confirmAction({
+    title: "删除本地分支？",
+    message: `将执行 git branch -d ${name} 删除本地分支。若该分支尚未合并，Git 会拒绝删除并保留分支。`,
+    confirmLabel: "删除分支",
+    danger: true,
+  });
+  if (!ok) return;
+  getState().patch({ gitBusy: "branch" });
+  try {
+    const res = await api.gitDeleteBranch(root, name, false);
+    setOutput(`git branch -d ${name}`, res);
+    void loadBranches();
+    await refreshGit();
+    if (res.ok) {
+      getState().toast(res.message || `已删除分支 ${name}`, "success");
+    } else {
+      showOutputTab();
+      getState().toast(res.message || "删除分支失败", "error");
+    }
+  } catch (e) {
+    getState().toast(`删除分支失败: ${e}`, "error");
+  } finally {
+    getState().patch({ gitBusy: null });
+  }
+}
+
+export async function checkoutRevision(target: string, label: string): Promise<void> {
+  const s = getState();
+  const root = s.projectRoot;
+  if (!root || s.gitBusy) return;
+  const ok = await getState().confirmAction({
+    title: "签出修订？",
+    message: `将签出 ${label}（${target.slice(0, 10)}）。签出历史提交会进入分离头指针（detached HEAD）状态，请确认。`,
+    confirmLabel: "签出",
+    danger: true,
+  });
+  if (!ok) return;
+  await checkoutBranch(target, false);
 }
 
 // ---------- Conflict dialog ----------
@@ -369,12 +691,13 @@ export async function doCommit(andPush: boolean): Promise<void> {
     return;
   }
   const files = s.gitStatus?.files ?? [];
-  if (files.length === 0) {
+  const amend = s.amend;
+  if (files.length === 0 && !amend) {
     getState().toast("没有可提交的变更", "info");
     return;
   }
   const selected = files.filter((f) => !s.gitUnselected[f.path]).map((f) => f.path);
-  if (selected.length === 0) {
+  if (files.length > 0 && selected.length === 0) {
     getState().toast("请先勾选要提交的文件", "info");
     return;
   }
@@ -382,15 +705,17 @@ export async function doCommit(andPush: boolean): Promise<void> {
   getState().patch({ gitBusy: andPush ? "commit-push" : "commit" });
   try {
     const res = andPush
-      ? await api.gitCommitAndPush(root, message, stageAll ? null : selected, stageAll)
-      : await api.gitCommit(root, message, stageAll ? null : selected, stageAll);
+      ? await api.gitCommitAndPush(root, message, stageAll ? null : selected, stageAll, amend)
+      : await api.gitCommit(root, message, stageAll ? null : selected, stageAll, amend);
     setOutput(andPush ? "git commit && git push" : "git commit", res);
     if (res.ok || res.commit_hash) {
-      getState().patch({ commitMessage: "" });
+      getState().patch({ commitMessage: "", amend: false });
       refreshLogIfLoaded();
     }
     const st = await refreshGit();
     void refreshLoadedDirs();
+    void refreshPackages();
+    if (getState().tsAuto) void runTscCheck();
     if (res.ok) {
       getState().toast(res.message || (andPush ? "提交并推送成功" : "提交成功"), "success");
       return;
@@ -422,18 +747,31 @@ export async function openWorkingDiff(file: GitFile): Promise<void> {
   if (!root) return;
   try {
     const diff = await api.gitWorkingDiff(root, file.path, file.orig_path);
-    openDiffTab(`${basename(file.path)} · 工作区 Diff`, diff, `working:${file.path}`);
+    openDiffTab(`仓库差异: ${basename(file.path)}`, diff, `working:${file.path}`);
   } catch (e) {
     getState().toast(`读取 Diff 失败: ${e}`, "error");
   }
 }
 
-export async function openCommitFileDiff(commit: CommitInfo, file: CommitFile): Promise<void> {
+export async function openCommitFileDiff(
+  commit: CommitInfo,
+  file: CommitFile,
+  allFiles?: CommitFile[],
+): Promise<void> {
   const root = getState().projectRoot;
   if (!root) return;
   try {
     const diff = await api.gitCommitDiff(root, commit.hash, file.path, file.old_path);
-    openDiffTab(`${basename(file.path)} · ${commit.short_hash}`, diff, `commit:${commit.hash}:${file.path}`);
+    const list = allFiles && allFiles.length > 0 ? allFiles : [file];
+    const index = Math.max(
+      0,
+      list.findIndex((f) => f.path === file.path && f.status === file.status),
+    );
+    openDiffTab(`提交: ${basename(file.path)}`, diff, `commit:${commit.hash}`, {
+      commit,
+      files: list,
+      index,
+    });
   } catch (e) {
     getState().toast(`读取 Diff 失败: ${e}`, "error");
   }
@@ -516,7 +854,7 @@ export async function loadLogDetail(hash: string): Promise<void> {
 
 export function refreshLogIfLoaded(): void {
   const s = getState();
-  if (s.mainView === "log" || s.logCommits.length > 0) {
+  if (s.logTabOpen) {
     void loadBranches();
     void loadLog(true);
   }
@@ -530,7 +868,13 @@ export function resetGitState(): void {
     gitBusy: null,
     gitUnselected: {},
     commitMessage: "",
+    amend: false,
+    commitPanelFocusSeq: 0,
+    branchMenuOpen: false,
+    branchMenuCreating: false,
     gitOutput: { title: "", ok: true, output: "", time: "" },
+    pushDialog: { ...closedPushDialog },
+    logTabOpen: false,
     logCommits: [],
     logBranches: { current: null, branches: [] },
     logBranch: "",

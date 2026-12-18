@@ -116,6 +116,18 @@ export interface DiffResult {
   new_label: string;
 }
 
+export interface DiscardItem {
+  path: string;
+  origPath?: string | null;
+  untracked?: boolean;
+}
+
+export interface DiffNavInfo {
+  commit: CommitInfo;
+  files: CommitFile[];
+  index: number;
+}
+
 export interface PackageScript {
   name: string;
   command: string;

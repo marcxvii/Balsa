@@ -5,7 +5,7 @@ import { ConfirmDialog } from "./components/ConfirmDialog";
 import { ConflictDialog } from "./components/ConflictDialog";
 import { DragHandle } from "./components/DragHandle";
 import { EditorArea } from "./components/EditorArea";
-import { LogView } from "./components/LogView";
+import { PushDialog } from "./components/PushDialog";
 import { QuickOpen } from "./components/QuickOpen";
 import { Sidebar } from "./components/Sidebar";
 import { StatusBar } from "./components/StatusBar";
@@ -13,6 +13,7 @@ import { Toasts } from "./components/Toasts";
 import { TopBar } from "./components/TopBar";
 import { Welcome } from "./components/Welcome";
 import { ensureFileList, saveTab } from "./lib/fileActions";
+import { doPull, openBranchMenu, openCommitPanel, openPushDialog } from "./lib/gitActions";
 import { getState, useApp } from "./lib/store";
 import { terminalManager } from "./lib/terminals";
 
@@ -20,7 +21,6 @@ function ProjectLayout() {
   const sidebarHidden = useApp((s) => s.sidebarHidden);
   const bottomVisible = useApp((s) => s.bottomVisible);
   const bottomHeight = useApp((s) => s.bottomHeight);
-  const mainView = useApp((s) => s.mainView);
   const patch = useApp((s) => s.patch);
   const persistLayout = useApp((s) => s.persistLayout);
 
@@ -32,17 +32,7 @@ function ProjectLayout() {
         {!sidebarHidden && <Sidebar />}
         <main className="flex min-w-0 flex-1 flex-col">
           <div className="relative min-h-0 flex-1">
-            <div
-              className="absolute inset-0 flex-col"
-              style={{ display: mainView === "editor" ? "flex" : "none" }}
-            >
-              <EditorArea />
-            </div>
-            {mainView === "log" && (
-              <div className="absolute inset-0 flex flex-col">
-                <LogView />
-              </div>
-            )}
+            <EditorArea />
           </div>
           {bottomVisible && (
             <DragHandle
@@ -90,6 +80,34 @@ export default function App() {
         if (!s.quickOpen) void ensureFileList();
         return;
       }
+      if (mod && !e.shiftKey && !e.altKey && key === "k" && !inTerminal) {
+        if (!s.projectRoot) return;
+        e.preventDefault();
+        e.stopPropagation();
+        openCommitPanel();
+        return;
+      }
+      if (mod && e.shiftKey && !e.altKey && key === "k" && !inTerminal) {
+        if (!s.projectRoot) return;
+        e.preventDefault();
+        e.stopPropagation();
+        void openPushDialog("push");
+        return;
+      }
+      if (mod && !e.shiftKey && !e.altKey && key === "t" && !inTerminal) {
+        if (!s.projectRoot || !s.gitStatus?.is_repo) return;
+        e.preventDefault();
+        e.stopPropagation();
+        void doPull();
+        return;
+      }
+      if (mod && e.altKey && !e.shiftKey && key === "n" && !inTerminal) {
+        if (!s.projectRoot || !s.gitStatus?.is_repo) return;
+        e.preventDefault();
+        e.stopPropagation();
+        openBranchMenu(true);
+        return;
+      }
       if (mod && key === "s" && !inTerminal) {
         const tab = s.tabs.find((t) => t.id === s.activeTabId);
         if (tab && tab.kind === "file" && tab.editMode) {
@@ -131,6 +149,7 @@ export default function App() {
       {projectRoot ? <ProjectLayout /> : <Welcome />}
       <QuickOpen />
       <ConflictDialog />
+      <PushDialog />
       <ConfirmDialog />
       <Toasts />
     </>

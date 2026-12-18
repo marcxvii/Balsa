@@ -42,7 +42,6 @@ export async function openProject(rawRoot: string): Promise<void> {
   getState().patch({
     projectRoot: root,
     projectName: basename(root) || root,
-    mainView: "editor",
     dirCache: {},
     expandedDirs: {},
     fileList: [],
@@ -95,7 +94,6 @@ export function closeProject(): void {
   getState().patch({
     projectRoot: null,
     projectName: "",
-    mainView: "editor",
     dirCache: {},
     expandedDirs: {},
     fileList: [],

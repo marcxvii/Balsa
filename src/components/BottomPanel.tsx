@@ -1,8 +1,18 @@
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, X } from "lucide-react";
+import { closeLogTab } from "../lib/gitActions";
 import { useApp, type BottomTab } from "../lib/store";
+import { LogView } from "./LogView";
 import { OutputPanel } from "./OutputPanel";
 import { ProblemsPanel } from "./ProblemsPanel";
 import { TerminalPanel } from "./TerminalPanel";
+
+interface TabDef {
+  id: BottomTab;
+  label: string;
+  badge?: string;
+  badgeCls?: string;
+  closable?: boolean;
+}
 
 export function BottomPanel() {
   const visible = useApp((s) => s.bottomVisible);
@@ -13,20 +23,30 @@ export function BottomPanel() {
   const tsResult = useApp((s) => s.tsResult);
   const tsChecking = useApp((s) => s.tsChecking);
   const gitOutput = useApp((s) => s.gitOutput);
+  const logTabOpen = useApp((s) => s.logTabOpen);
+  const gitStatus = useApp((s) => s.gitStatus);
 
   const problemCount = tsResult?.diagnostics.length ?? 0;
   const hasOutput = gitOutput.output.length > 0;
+  const logBranch = gitStatus?.branch || "HEAD";
 
-  const tabs: { id: BottomTab; label: string; badge?: string; badgeCls?: string; spin?: boolean }[] = [
+  const tabs: TabDef[] = [
+    {
+      id: "output",
+      label: "Git",
+      badge: hasOutput ? "•" : undefined,
+      badgeCls: gitOutput.ok ? "badge-muted" : "badge-danger",
+    },
+    ...(logTabOpen
+      ? [{ id: "log" as BottomTab, label: `日志: ${logBranch}`, closable: true }]
+      : []),
     { id: "terminal", label: "终端", badge: terminals.length > 0 ? String(terminals.length) : undefined },
     {
       id: "problems",
       label: "问题",
       badge: tsChecking ? "…" : problemCount > 0 ? String(problemCount) : undefined,
       badgeCls: problemCount > 0 ? "badge-danger" : "badge-muted",
-      spin: tsChecking,
     },
-    { id: "output", label: "输出", badge: hasOutput ? "•" : undefined, badgeCls: gitOutput.ok ? "badge-muted" : "badge-danger" },
   ];
 
   return (
@@ -34,25 +54,44 @@ export function BottomPanel() {
       className="flex shrink-0 flex-col overflow-hidden border-t border-border bg-panel"
       style={{ height, display: visible ? "flex" : "none" }}
     >
-      <div className="flex h-8 shrink-0 items-center gap-0.5 border-b border-border bg-panel px-1.5 select-none">
-        {tabs.map((t) => (
-          <button
-            key={t.id}
-            className={`flex h-6 items-center gap-1.5 rounded-md px-2.5 text-[11.5px] font-medium uppercase tracking-wide ${
-              tab === t.id ? "bg-active text-primary" : "text-muted hover:bg-hover hover:text-secondary"
-            }`}
-            onClick={() => patch({ bottomTab: t.id })}
-          >
-            {t.spin && <span className="h-2 w-2 animate-pulse rounded-full bg-accent" />}
-            {t.label}
-            {t.badge && (
-              <span className={`badge ${t.badgeCls ?? "badge-muted"} h-[15px] px-1 text-[9.5px]`}>{t.badge}</span>
-            )}
-          </button>
-        ))}
+      <div className="flex h-[30px] shrink-0 items-center gap-0.5 border-b border-border bg-panel px-1.5 select-none">
+        {tabs.map((t) => {
+          const active = tab === t.id;
+          return (
+            <div
+              key={t.id}
+              className={`group flex h-[24px] items-center gap-1.5 rounded-[4px] px-2 text-[12px] ${
+                active
+                  ? "bg-active font-medium text-primary"
+                  : "text-muted hover:bg-hover hover:text-secondary"
+              }`}
+            >
+              <button className="flex h-full items-center gap-1.5" onClick={() => patch({ bottomTab: t.id })}>
+                {t.id === "problems" && tsChecking && (
+                  <span className="h-2 w-2 animate-pulse rounded-full bg-accent" />
+                )}
+                <span className="max-w-[240px] truncate">{t.label}</span>
+                {t.badge && (
+                  <span className={`badge ${t.badgeCls ?? "badge-muted"} h-[15px] px-1 text-[9.5px]`}>
+                    {t.badge}
+                  </span>
+                )}
+              </button>
+              {t.closable && (
+                <button
+                  className="flex h-4 w-4 items-center justify-center rounded text-muted hover:bg-border-strong hover:text-primary"
+                  title="关闭日志"
+                  onClick={() => closeLogTab()}
+                >
+                  <X size={11} />
+                </button>
+              )}
+            </div>
+          );
+        })}
         <button
           className="icon-btn ml-auto h-6 w-6"
-          title="收起底部面板（终端会话保持运行）"
+          title="收起底部工具窗口（终端会话保持运行）"
           onClick={() => patch({ bottomVisible: false })}
         >
           <ChevronDown size={15} />
@@ -77,6 +116,14 @@ export function BottomPanel() {
         >
           <OutputPanel />
         </div>
+        {logTabOpen && (
+          <div
+            className="absolute inset-0 flex-col"
+            style={{ display: tab === "log" ? "flex" : "none" }}
+          >
+            <LogView />
+          </div>
+        )}
       </div>
     </section>
   );
