@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -10,6 +10,22 @@ use crate::launcher::LaunchTarget;
 use crate::pty::PtySession;
 use crate::search::SearchState;
 use crate::tsc::{kill_pid_tree, TscState};
+use crate::util::strip_verbatim_prefix;
+
+/// Normalized project path used to match the same directory across windows.
+pub fn project_key(root: &str) -> String {
+    let abs = std::fs::canonicalize(root)
+        .map(strip_verbatim_prefix)
+        .unwrap_or_else(|_| PathBuf::from(root));
+    let mut key = abs.to_string_lossy().replace('\\', "/");
+    while key.len() > 1 && key.ends_with('/') {
+        key.pop();
+    }
+    if cfg!(windows) {
+        key.make_ascii_lowercase();
+    }
+    key
+}
 
 #[derive(Default)]
 pub struct GitLocks {
@@ -56,6 +72,7 @@ pub struct AppState {
     pub search: Mutex<HashMap<String, Arc<SearchState>>>,
     pub launch_queue: Mutex<HashMap<String, Vec<LaunchTarget>>>,
     pub pending_projects: Mutex<HashMap<String, String>>,
+    pub window_projects: Mutex<HashMap<String, String>>,
     #[allow(dead_code)]
     pub git_locks: Arc<GitLocks>,
 }
@@ -97,6 +114,9 @@ impl AppState {
         if let Ok(mut map) = self.pending_projects.lock() {
             map.remove(label);
         }
+        if let Ok(mut map) = self.window_projects.lock() {
+            map.remove(label);
+        }
         crate::pty::kill_owner(self, label);
     }
 
@@ -124,5 +144,23 @@ impl AppState {
             }
         }
         crate::pty::kill_all(self);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::project_key;
+
+    #[test]
+    fn project_key_normalizes_equivalent_paths() {
+        let dir = std::env::temp_dir().join(format!("balsa-project-key-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let base = dir.to_string_lossy().replace('\\', "/");
+        assert_eq!(project_key(&base), project_key(&format!("{}/", base)));
+        if cfg!(windows) {
+            assert_eq!(project_key(&base), project_key(&base.to_ascii_uppercase()));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

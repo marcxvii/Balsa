@@ -45,6 +45,14 @@ export async function openProject(rawRoot: string): Promise<void> {
     getState().toast(`无法打开项目目录: ${e}`, "error");
     return;
   }
+  if (getState().projectRoot && normalizePath(getState().projectRoot!) === normalizePath(root)) {
+    return;
+  }
+  try {
+    if (await api.focusProjectWindow(root)) return;
+  } catch {
+    // fall through to open in this window
+  }
   if (getState().projectRoot) closeProject();
 
   clearEditorCache();
@@ -76,6 +84,7 @@ export async function openProject(rawRoot: string): Promise<void> {
     bottomTab: "terminal",
   });
   getState().addRecent(root);
+  void api.registerWindowProject(root).catch(() => undefined);
 
   try {
     const entries = await api.listDir(root, "");
@@ -135,6 +144,7 @@ export async function openPendingWindowProject(): Promise<void> {
 }
 
 export function closeProject(): void {
+  void api.unregisterWindowProject().catch(() => undefined);
   terminalManager.disposeAll();
   void api.unwatchProject().catch(() => undefined);
   cancelTsc();

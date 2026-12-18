@@ -12,7 +12,7 @@ pub struct LaunchTarget {
     pub is_dir: bool,
 }
 
-fn resolve_arg(raw: &str) -> Option<LaunchTarget> {
+pub fn resolve_arg(raw: &str) -> Option<LaunchTarget> {
     let arg = raw.trim().trim_matches('"').trim();
     if arg.is_empty() || arg.starts_with('-') {
         return None;

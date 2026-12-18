@@ -23,6 +23,36 @@ use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
 static PROJECT_WINDOW_SEQ: AtomicU64 = AtomicU64::new(1);
 
+fn focus_existing_window(app: &tauri::AppHandle, label: &str) -> bool {
+    let Some(window) = app.get_webview_window(label) else {
+        return false;
+    };
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
+    true
+}
+
+fn focus_project_window_if_open(
+    app: &tauri::AppHandle,
+    state: &AppState,
+    key: &str,
+    ignore_label: Option<&str>,
+) -> Option<String> {
+    let label = state.window_projects.lock().ok().and_then(|map| {
+        map.iter()
+            .find(|(label, v)| *v == key && Some(label.as_str()) != ignore_label)
+            .map(|(label, _)| label.clone())
+    })?;
+    if focus_existing_window(app, &label) {
+        return Some(label);
+    }
+    if let Ok(mut map) = state.window_projects.lock() {
+        map.remove(&label);
+    }
+    None
+}
+
 // Webview creation deadlocks on Windows in synchronous commands; keep this async.
 #[tauri::command]
 async fn open_project_window(
@@ -34,8 +64,36 @@ async fn open_project_window(
     if !path.is_dir() {
         return Err(format!("项目目录不存在: {}", root));
     }
-    let seq = PROJECT_WINDOW_SEQ.fetch_add(1, Ordering::Relaxed);
-    let label = format!("project-{}-{}", std::process::id(), seq);
+    let key = state::project_key(&root);
+    let label = loop {
+        let (reserved, label) = {
+            let mut map = state
+                .window_projects
+                .lock()
+                .map_err(|_| "窗口登记表不可用".to_string())?;
+            if let Some(existing) = map
+                .iter()
+                .find(|(_, v)| **v == key)
+                .map(|(label, _)| label.clone())
+            {
+                (false, existing)
+            } else {
+                let seq = PROJECT_WINDOW_SEQ.fetch_add(1, Ordering::Relaxed);
+                let label = format!("project-{}-{}", std::process::id(), seq);
+                map.insert(label.clone(), key.clone());
+                (true, label)
+            }
+        };
+        if reserved {
+            break label;
+        }
+        if focus_existing_window(&app, &label) {
+            return Ok(());
+        }
+        if let Ok(mut map) = state.window_projects.lock() {
+            map.remove(&label);
+        }
+    };
     if let Ok(mut pending) = state.pending_projects.lock() {
         pending.insert(label.clone(), root.clone());
     }
@@ -56,9 +114,52 @@ async fn open_project_window(
         if let Ok(mut pending) = state.pending_projects.lock() {
             pending.remove(&label);
         }
+        if let Ok(mut map) = state.window_projects.lock() {
+            map.remove(&label);
+        }
         return Err(format!("创建新窗口失败: {}", e));
     }
     Ok(())
+}
+
+#[tauri::command]
+fn focus_project_window(
+    root: String,
+    file_path: Option<String>,
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, AppState>,
+) -> bool {
+    let key = state::project_key(&root);
+    let Some(label) = focus_project_window_if_open(&app, &state, &key, Some(window.label())) else {
+        return false;
+    };
+    if let Some(file_path) = file_path {
+        if let Some(target) = launcher::resolve_arg(&file_path) {
+            launcher::enqueue_to(&app, &label, vec![target]);
+        }
+    }
+    true
+}
+
+#[tauri::command]
+fn register_window_project(
+    root: String,
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    let key = state::project_key(&root);
+    if let Ok(mut map) = state.window_projects.lock() {
+        map.insert(window.label().to_string(), key);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn unregister_window_project(window: tauri::WebviewWindow, state: tauri::State<'_, AppState>) {
+    if let Ok(mut map) = state.window_projects.lock() {
+        map.remove(window.label());
+    }
 }
 
 #[tauri::command]
@@ -122,6 +223,7 @@ pub fn run() {
             search: Mutex::new(HashMap::new()),
             launch_queue: Mutex::new(HashMap::new()),
             pending_projects: Mutex::new(HashMap::new()),
+            window_projects: Mutex::new(HashMap::new()),
             git_locks: state::shared_git_locks(),
         })
         .invoke_handler(tauri::generate_handler![
@@ -168,6 +270,9 @@ pub fn run() {
             jumplist::sync_jump_list,
             launcher::take_launch_targets,
             open_project_window,
+            focus_project_window,
+            register_window_project,
+            unregister_window_project,
             take_window_project,
             set_window_title,
         ])

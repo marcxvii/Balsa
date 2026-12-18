@@ -65,6 +65,10 @@ export const api = {
   watchProject: (root: string) => invoke<void>("watch_project", { root }),
   unwatchProject: () => invoke<void>("unwatch_project"),
   openProjectWindow: (root: string) => invoke<void>("open_project_window", { root }),
+  focusProjectWindow: (root: string, filePath: string | null = null) =>
+    invoke<boolean>("focus_project_window", { root, filePath }),
+  registerWindowProject: (root: string) => invoke<void>("register_window_project", { root }),
+  unregisterWindowProject: () => invoke<void>("unregister_window_project"),
   takeWindowProject: () => invoke<string | null>("take_window_project"),
   setWindowTitle: (title: string) => invoke<void>("set_window_title", { title }),
 
