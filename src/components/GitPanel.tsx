@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronRight,
   CircleAlert,
+  ExternalLink,
   FileDiff,
   Folder,
   FolderTree,
@@ -21,6 +22,7 @@ import {
   doCommit,
   doDiscard,
   openConflictFromStatus,
+  openInExplorer,
   openLogTab,
   openPushDialog,
   openWorkingDiff,
@@ -141,7 +143,12 @@ export function GitPanel() {
     }
   });
   const [focusedPath, setFocusedPath] = useState<string | null>(null);
-  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; file: GitFile } | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<
+    | { x: number; y: number; kind: "file"; file: GitFile }
+    | { x: number; y: number; kind: "dir"; path: string }
+    | { x: number; y: number; kind: "blank" }
+    | null
+  >(null);
   const [moreOpen, setMoreOpen] = useState(false);
   const [amendMenuOpen, setAmendMenuOpen] = useState(false);
   const [headCommits, setHeadCommits] = useState<CommitInfo[]>([]);
@@ -261,8 +268,9 @@ export function GitPanel() {
         }}
         onContextMenu={(e) => {
           e.preventDefault();
+          e.stopPropagation();
           setFocusedPath(f.path);
-          setCtxMenu({ x: e.clientX, y: e.clientY, file: f });
+          setCtxMenu({ x: e.clientX, y: e.clientY, kind: "file", file: f });
         }}
         title={`${f.path}\n点击查看仓库差异`}
       >
@@ -304,6 +312,11 @@ export function GitPanel() {
         <div
           className="flex items-center gap-1.5 rounded-[3px] py-[3px] pr-2 hover:bg-hover"
           style={{ paddingLeft: 26 + depth * 16 }}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            setCtxMenu({ x: e.clientX, y: e.clientY, kind: "dir", path: node.path });
+          }}
         >
           <button
             className="flex h-4 w-4 shrink-0 items-center justify-center text-muted"
@@ -446,7 +459,13 @@ export function GitPanel() {
             </div>
           </div>
 
-          <div className="min-h-0 flex-1 overflow-auto pb-2">
+          <div
+            className="min-h-0 flex-1 overflow-auto pb-2"
+            onContextMenu={(e) => {
+              e.preventDefault();
+              setCtxMenu({ x: e.clientX, y: e.clientY, kind: "blank" });
+            }}
+          >
             {!st ? (
               <div className="flex items-center gap-2 px-3 py-3 text-[12px] text-muted">
                 {gitLoading && <Loader2 size={13} className="spin" />}
@@ -737,42 +756,82 @@ export function GitPanel() {
           />
           <div
             className="fade-in fixed z-50 w-[176px] rounded-lg border border-border bg-elev py-1 text-[12px]"
-            style={{ left: Math.min(ctxMenu.x, window.innerWidth - 190), top: Math.min(ctxMenu.y, window.innerHeight - 130), boxShadow: "var(--shadow)" }}
+            style={{ left: Math.min(ctxMenu.x, window.innerWidth - 190), top: Math.min(ctxMenu.y, window.innerHeight - 210), boxShadow: "var(--shadow)" }}
           >
-            <button
-              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-primary hover:bg-hover"
-              onClick={() => {
-                const f = ctxMenu.file;
-                setCtxMenu(null);
-                void openWorkingDiff(f);
-              }}
-            >
-              <FileDiff size={13} />
-              查看差异
-            </button>
-            <button
-              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-primary hover:bg-hover"
-              onClick={() => {
-                const f = ctxMenu.file;
-                setCtxMenu(null);
-                toggleGitUnselected(f.path);
-              }}
-            >
-              <Check size={13} />
-              {gitUnselected[ctxMenu.file.path] ? "包含到提交" : "从提交中排除"}
-            </button>
-            <div className="my-1 border-t border-border" />
-            <button
-              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-danger hover:bg-hover"
-              onClick={() => {
-                const f = ctxMenu.file;
-                setCtxMenu(null);
-                void doDiscard([f]);
-              }}
-            >
-              <Undo2 size={13} />
-              回滚更改…
-            </button>
+            {ctxMenu.kind === "file" && (
+              <>
+                <button
+                  className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-primary hover:bg-hover"
+                  onClick={() => {
+                    const f = ctxMenu.file;
+                    setCtxMenu(null);
+                    void openWorkingDiff(f);
+                  }}
+                >
+                  <FileDiff size={13} />
+                  查看差异
+                </button>
+                <button
+                  className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-primary hover:bg-hover"
+                  onClick={() => {
+                    const f = ctxMenu.file;
+                    setCtxMenu(null);
+                    toggleGitUnselected(f.path);
+                  }}
+                >
+                  <Check size={13} />
+                  {gitUnselected[ctxMenu.file.path] ? "包含到提交" : "从提交中排除"}
+                </button>
+              </>
+            )}
+            {ctxMenu.kind === "file" && (
+              <button
+                className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-primary hover:bg-hover"
+                onClick={() => {
+                  const f = ctxMenu.file;
+                  setCtxMenu(null);
+                  if (isDeleted(f)) void openInExplorer(dirname(f.path), true);
+                  else void openInExplorer(f.path, false);
+                }}
+              >
+                <ExternalLink size={13} />
+                从资源管理器打开
+              </button>
+            )}
+            {(ctxMenu.kind === "dir" || ctxMenu.kind === "blank") && (
+              <button
+                className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-primary hover:bg-hover"
+                onClick={() => {
+                  if (ctxMenu.kind === "dir") {
+                    const p = ctxMenu.path;
+                    setCtxMenu(null);
+                    void openInExplorer(p, true);
+                  } else {
+                    setCtxMenu(null);
+                    void openInExplorer("", true);
+                  }
+                }}
+              >
+                <ExternalLink size={13} />
+                从资源管理器打开
+              </button>
+            )}
+            {ctxMenu.kind === "file" && (
+              <>
+                <div className="my-1 border-t border-border" />
+                <button
+                  className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-danger hover:bg-hover"
+                  onClick={() => {
+                    const f = ctxMenu.file;
+                    setCtxMenu(null);
+                    void doDiscard([f]);
+                  }}
+                >
+                  <Undo2 size={13} />
+                  回滚更改…
+                </button>
+              </>
+            )}
           </div>
         </>
       )}

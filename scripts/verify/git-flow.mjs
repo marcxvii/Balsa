@@ -44,6 +44,45 @@ async function main() {
     await waitForText(page, "更改 1 个文件");
     r.check("Git 面板显示更改 1 个文件与未跟踪文件", (await page.locator("text=未进行版本管理的文件 1 个文件").count()) > 0);
 
+    // --- Git panel open in explorer context menu ---
+    backend.explorer = null;
+    await page.locator('[title*="src/app.ts"]').first().click({ button: "right" });
+    await waitIdle(page, 200);
+    r.check("Git 待提交文件菜单提供从资源管理器打开", (await page.locator('button:has-text("从资源管理器打开")').count()) > 0);
+    await page.locator('button:has-text("从资源管理器打开")').click();
+    await waitIdle(page, 400);
+    r.check(
+      "Git 待提交文件从资源管理器打开定位文件",
+      backend.explorer?.rel === "src/app.ts" && backend.explorer?.isDir === false,
+      JSON.stringify(backend.explorer),
+    );
+    // blank area in git commit panel opens project root
+    backend.explorer = null;
+    const listBox = await page.locator("div.min-h-0.flex-1.overflow-auto.pb-2").first().boundingBox();
+    await page.mouse.click(listBox.x + listBox.width - 10, listBox.y + listBox.height - 30, { button: "right" });
+    await waitIdle(page, 200);
+    await page.locator('button:has-text("从资源管理器打开")').click();
+    await waitIdle(page, 400);
+    r.check(
+      "Git 待提交面板空白处从资源管理器打开项目根目录",
+      backend.explorer?.rel === "" && backend.explorer?.isDir === true,
+      JSON.stringify(backend.explorer),
+    );
+    // group-by-dir directory row and dir right-click
+    await page.locator('button[title="按目录分组显示"]').click();
+    await waitIdle(page, 400);
+    await page.locator('span[title="src"]').first().click({ button: "right" });
+    await waitIdle(page, 200);
+    await page.locator('button:has-text("从资源管理器打开")').click();
+    await waitIdle(page, 400);
+    r.check(
+      "Git 待提交面板目录行从资源管理器打开目录",
+      backend.explorer?.rel === "src" && backend.explorer?.isDir === true,
+      JSON.stringify(backend.explorer),
+    );
+    await page.locator('button[title="按文件平铺显示"]').click();
+    await waitIdle(page, 300);
+
     // open diff of modified file
     await page.locator('[title*="src/app.ts"]').first().click();
     await waitForText(page, "仓库差异: app.ts");
