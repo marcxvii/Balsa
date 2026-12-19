@@ -1,0 +1,256 @@
+// Phase 0 verification 4: file tree ops, non-UTF-8 protection, terminal, search filters,
+// settings panel, shortcuts, WebStorm fallback, Markdown preview.
+import fs from "node:fs";
+import path from "node:path";
+import { launchApp, openProject, results, startVite, waitForText, waitIdle } from "./harness.mjs";
+import { makeTempDir, writeFiles } from "./fixtures.mjs";
+
+const r = results();
+let vite;
+let workDir;
+
+async function main() {
+  vite = await startVite();
+  workDir = makeTempDir("editor");
+  const root = path.join(workDir, "app");
+  fs.mkdirSync(root, { recursive: true });
+  writeFiles(root, {
+    "package.json": JSON.stringify({ name: "demo", scripts: { dev: "vite" } }, null, 2),
+    "src/main.ts": "export const a = 1;\nexport const b = 2;\n",
+    "src/extra.ts": "export const c = 3;\n",
+    "docs/guide.md": "# Guide\n\nHello **world**\n\n## Section\n\n[local](../src/main.ts)\n",
+    "old.txt": "delete me\n",
+  });
+  fs.writeFileSync(path.join(root, "gbk.txt"), Buffer.from([0xc4, 0xe3, 0xba, 0xc3, 0x0a]));
+  fs.writeFileSync(path.join(root, "utf16.txt"), Buffer.from([0xff, 0xfe, 0x41, 0x00, 0x42, 0x00]));
+  fs.writeFileSync(path.join(root, "bin.dat"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x00, 0x00, 0x00]));
+
+  const { browser, page, backend, consoleErrors } = await launchApp(root);
+  try {
+    await openProject(page, root);
+    await waitIdle(page, 800);
+
+    // --- file tree: create / rename / delete ---
+    r.check("文件树显示根目录条目", (await page.locator('button[title="src"]').count()) > 0 && (await page.locator('button[title="old.txt"]').count()) > 0);
+    // new file at root
+    await page.locator('button[title="新建文件"]').click();
+    await page.locator('input[placeholder="文件名称"]').fill("created.ts");
+    await page.keyboard.press("Enter");
+    await waitIdle(page, 700);
+    r.check("新建文件落盘并打开标签", fs.existsSync(path.join(root, "created.ts")) && (await page.locator('div[title="created.ts"]').count()) > 0);
+    // new folder at root
+    await page.locator('button[title="新建文件夹"]').click();
+    await page.locator('input[placeholder="文件夹名称"]').fill("empty-dir");
+    await page.keyboard.press("Enter");
+    await waitIdle(page, 700);
+    r.check("新建文件夹落盘", fs.existsSync(path.join(root, "empty-dir")) && (await page.locator('button[title="empty-dir"]').count()) > 0);
+
+    // rename src/extra.ts via context menu
+    await page.locator('button[title="src"]').click();
+    await waitIdle(page, 400);
+    await page.locator('button[title="src/extra.ts"]').click({ button: "right" });
+    await waitForText(page, "重命名");
+    await page.locator('button:has-text("重命名")').click();
+    const renameInput = page.locator('input[placeholder="文件名称"]');
+    await renameInput.fill("renamed.ts");
+    await page.keyboard.press("Enter");
+    await waitIdle(page, 800);
+    r.check("重命名文件同步磁盘与文件树", fs.existsSync(path.join(root, "src/renamed.ts")) && !fs.existsSync(path.join(root, "src/extra.ts")) && (await page.locator('button[title="src/renamed.ts"]').count()) > 0);
+
+    // rename while tab open updates tab path
+    await page.locator('button[title="src/renamed.ts"]').click();
+    await waitIdle(page, 500);
+    await page.locator('button[title="src/renamed.ts"]').click({ button: "right" });
+    await page.locator('button:has-text("重命名")').click();
+    await page.locator('input[placeholder="文件名称"]').fill("renamed2.ts");
+    await page.keyboard.press("Enter");
+    await waitIdle(page, 800);
+    r.check("重命名已打开文件同步标签路径", (await page.locator('div[title="src/renamed2.ts"]').count()) > 0 && (await page.locator('div[title="src/renamed.ts"]').count()) === 0);
+
+    // delete with confirm (cancel first, then confirm)
+    await page.locator('button[title="old.txt"]').click({ button: "right" });
+    await page.locator('button:has-text("删除")').click();
+    await page.waitForSelector('[role="dialog"]');
+    await page.locator('[role="dialog"] button:has-text("取消")').click();
+    await waitIdle(page, 400);
+    r.check("删除确认取消后文件保留", fs.existsSync(path.join(root, "old.txt")));
+    await page.locator('button[title="old.txt"]').click({ button: "right" });
+    await page.locator('button:has-text("删除")').click();
+    await page.locator('[role="dialog"] button:has-text("永久删除")').click();
+    await waitIdle(page, 700);
+    r.check("确认删除后文件移除", !fs.existsSync(path.join(root, "old.txt")) && (await page.locator('button[title="old.txt"]').count()) === 0);
+
+    // --- non-UTF-8 protection ---
+    await page.locator('button[title="gbk.txt"]').click();
+    await waitForText(page, "无法以文本方式打开文件");
+    await waitIdle(page, 400);
+    const gbkText = await page.locator("main").innerText();
+    r.check("GBK 文件显示只读提示卡片", gbkText.includes("不是 UTF-8 编码") && gbkText.includes("GBK / ANSI"));
+    r.check("非 UTF-8 文件不进入编辑模式", gbkText.includes("只读保护状态"));
+    await page.locator('button[title="utf16.txt"]').click();
+    await waitIdle(page, 600);
+    r.check("UTF-16 文件提示具体编码", (await page.locator("main").innerText()).includes("UTF-16 LE"));
+    await page.locator('button[title="bin.dat"]').click();
+    await waitIdle(page, 600);
+    r.check("二进制文件提示无法预览", (await page.locator("main").innerText()).includes("二进制文件"));
+    // ensure original bytes untouched
+    r.check("非 UTF-8 原文件字节未被改动", fs.readFileSync(path.join(root, "gbk.txt")).equals(Buffer.from([0xc4, 0xe3, 0xba, 0xc3, 0x0a])));
+
+    // --- editor save & EOL ---
+    await page.locator('button[title="src/main.ts"]').click();
+    await waitIdle(page, 600);
+    await page.locator(".cm-content").click();
+    await page.keyboard.press("Control+End");
+    await page.keyboard.type("\nexport const d = 4;");
+    await page.keyboard.press("Control+s");
+    await waitForText(page, "已保存 main.ts", 8000);
+    await waitIdle(page, 500);
+    r.check("编辑后 Ctrl+S 保存落盘", fs.readFileSync(path.join(root, "src/main.ts"), "utf8").includes("export const d = 4;"));
+    // CRLF roundtrip
+    fs.writeFileSync(path.join(root, "crlf.ts"), "const x = 1;\r\nconst y = 2;\r\n");
+    await page.locator('button[title="刷新文件树"]').click();
+    await waitIdle(page, 500);
+    await page.locator('button[title="crlf.ts"]').click();
+    await waitIdle(page, 600);
+    r.check("状态栏显示 CRLF", (await page.locator("main").innerText()).includes("CRLF"));
+    await page.locator(".cm-content").click();
+    await page.keyboard.press("Control+End");
+    await page.keyboard.type("const z = 3;");
+    await page.keyboard.press("Control+s");
+    await waitIdle(page, 800);
+    const rawCrlf = fs.readFileSync(path.join(root, "crlf.ts"), "utf8");
+    r.check("保存后保持 CRLF 换行", rawCrlf.includes("\r\n") && rawCrlf.includes("const z = 3;"));
+
+    // read-only toggle Ctrl+E
+    await page.keyboard.press("Control+e");
+    await waitIdle(page, 400);
+    r.check("Ctrl+E 切换为只读模式", (await page.locator("main").innerText()).includes("只读"));
+    await page.keyboard.press("Control+e");
+    await waitIdle(page, 400);
+    r.check("再按 Ctrl+E 回到编辑模式", (await page.locator("main").innerText()).includes("编辑模式"));
+
+    // word wrap Alt+Z
+    const beforeWrap = await page.evaluate(() => localStorage.getItem("balsa.settings"));
+    await page.keyboard.press("Alt+z");
+    await waitIdle(page, 300);
+    const afterWrap = await page.evaluate(() => localStorage.getItem("balsa.settings"));
+    r.check("Alt+Z 切换自动换行并持久化", afterWrap.includes('"wordWrap":true') && !beforeWrap?.includes('"wordWrap":true'));
+
+    // --- search filters ---
+    await page.keyboard.press("Control+Shift+f");
+    await waitIdle(page, 500);
+    const searchInput = page.locator('input[placeholder*="搜索"], input[placeholder*="查找"]').first();
+    await searchInput.fill("export const");
+    await page.keyboard.press("Enter");
+    await waitIdle(page, 900);
+    r.check("全局搜索返回匹配结果", (await page.locator('[role="dialog"]').innerText()).includes("main.ts") || (await page.locator("body").innerText()).includes("个结果"));
+    const dlg = page.locator('[role="dialog"]').first();
+    const dlgText = await dlg.innerText();
+    r.check("搜索弹窗显示结果数量", /结果|匹配/.test(dlgText));
+    await page.keyboard.press("Escape");
+    await waitIdle(page, 300);
+
+    // --- terminal ---
+    await page.locator('button[title="终端工具窗口"]').first().click();
+    await waitIdle(page, 1000);
+    r.check("打开终端面板自动创建会话", (await page.locator(".xterm").count()) > 0 && backend.calls.some((c) => c.cmd === "pty_create"));
+    await page.locator(".xterm textarea").focus();
+    await page.keyboard.type("echo hello-balsa");
+    await page.keyboard.press("Enter");
+    await waitIdle(page, 600);
+    r.check("终端输入命令并回显输出", (await page.locator(".xterm").innerText()).includes("hello-balsa"));
+    // exit code display
+    await page.keyboard.type("exit 7");
+    await page.keyboard.press("Enter");
+    await waitIdle(page, 800);
+    r.check("终端进程退出显示退出码", (await page.locator("section").last().innerText()).includes("退出码 7"));
+    // multi-line paste protection: new terminal first (previous one exited)
+    await page.locator('button[title="新建终端"]').click();
+    await waitIdle(page, 800);
+    await page.evaluate(() => navigator.clipboard.writeText("line1\nline2"));
+    await page.locator(".xterm textarea").last().focus();
+    await page.keyboard.press("Control+v");
+    await waitIdle(page, 500);
+    r.check("多行粘贴弹出确认提示", (await page.locator('[role="dialog"]').count()) > 0 && (await page.locator('[role="dialog"]').innerText()).includes("粘贴多行内容到终端"));
+    await page.locator('[role="dialog"] button:has-text("取消")').click();
+    await waitIdle(page, 300);
+    // terminal find
+    await page.locator('button[title="在终端中查找 (Ctrl+F)"]').click();
+    await page.locator('input[placeholder="在终端中查找…"]').fill("hello-balsa");
+    await waitIdle(page, 300);
+    r.check("终端内查找无报错并显示查找框", (await page.locator('input[placeholder="在终端中查找…"], input[placeholder="无匹配"]').count()) > 0);
+    await page.keyboard.press("Escape");
+    await waitIdle(page, 200);
+    // close terminal kills pty
+    await page.locator('button[title="关闭终端（结束进程树）"]').first().click();
+    await waitIdle(page, 500);
+    r.check("关闭终端调用 pty_kill", backend.calls.some((c) => c.cmd === "pty_kill"));
+
+    // --- settings panel ---
+    await page.locator('button[title*="设置"]').click();
+    await waitIdle(page, 400);
+    const settingsText = await page.locator('[role="dialog"]').innerText();
+    r.check("设置面板包含主题/Shell/tsc/字号", settingsText.includes("主题") && settingsText.includes("Shell") && settingsText.includes("字号"));
+    // change font size
+    const fontBefore = await page.evaluate(() => document.documentElement.style.getPropertyValue("--editor-font-size"));
+    await page.locator('button[title*="增大"], button:has-text("+")').first().click().catch(() => {});
+    await waitIdle(page, 300);
+    await page.keyboard.press("Escape");
+    await waitIdle(page, 300);
+    await page.keyboard.press("Control+=");
+    await waitIdle(page, 300);
+    const fontAfter = await page.evaluate(() => document.documentElement.style.getPropertyValue("--editor-font-size"));
+    r.check("字号缩放快捷键生效", fontAfter !== fontBefore, `${fontBefore} -> ${fontAfter}`);
+
+    // --- WebStorm fallback ---
+    backend.webstorm = { opened: false, method: null, message: "未找到 WebStorm" };
+    await page.keyboard.press("Control+k");
+    await waitIdle(page, 400);
+    await page.locator('button[title="提交 (Alt+2)"]').click();
+    await waitIdle(page, 300);
+    // open topbar project menu -> WebStorm entry
+    await page.locator('header button[title]:has(span.truncate.font-medium)').first().click();
+    await page.locator('button:has-text("在 WebStorm 中打开")').click();
+    await waitIdle(page, 500);
+    const toast = await page.locator(".fixed.bottom-9").innerText();
+    r.check("WebStorm 唤起失败给出提示并复制路径", toast.includes("未找到 WebStorm") && toast.includes("路径已复制"), toast);
+
+    // --- Markdown preview ---
+    await page.locator('button[title="项目 (Alt+1)"]').click();
+    await waitIdle(page, 300);
+    await page.locator('button[title="docs"]').click();
+    await waitIdle(page, 400);
+    await page.locator('button[title="docs/guide.md"]').click();
+    await waitIdle(page, 1000);
+    const mdText = await page.locator("main").innerText();
+    r.check("Markdown 默认预览渲染", mdText.includes("Guide") && mdText.includes("Section") && (await page.locator("main h1, main h2").count()) >= 2);
+    r.check("Markdown 预览渲染加粗与链接", (await page.locator("main strong").count()) > 0 && (await page.locator("main a").count()) > 0);
+    // relative link opens project file
+    await page.locator('main a:has-text("local")').click();
+    await waitIdle(page, 600);
+    r.check("Markdown 相对链接打开项目文件", (await page.locator('div[title="src/main.ts"]').count()) > 0);
+    // back to md, toggle source
+    await page.locator('div[title="docs/guide.md"]').click();
+    await waitIdle(page, 500);
+    await page.locator('button:has-text("源码")').click();
+    await waitIdle(page, 500);
+    r.check("Markdown 可切换回源码编辑", (await page.locator(".cm-content").innerText()).includes("# Guide"));
+
+    r.check("无控制台错误", consoleErrors.filter((e) => !e.includes("favicon")).length === 0, consoleErrors.filter((e) => !e.includes("favicon")).slice(0, 3).join(" | "));
+  } finally {
+    await browser.close();
+    await vite.stop();
+    try {
+      fs.rmSync(workDir, { recursive: true, force: true });
+    } catch {
+      // best effort
+    }
+  }
+  const ok = r.summary();
+  process.exit(ok ? 0 : 1);
+}
+
+main().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});
