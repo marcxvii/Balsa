@@ -3,7 +3,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { closeCurrentProject, launchApp, openProject, results, startVite, waitForText, waitIdle } from "./harness.mjs";
-import { makeTempDir, writeFiles } from "./fixtures.mjs";
+import { git, makeTempDir, writeFiles } from "./fixtures.mjs";
 
 const r = results();
 let vite;
@@ -228,6 +228,41 @@ async function main() {
     await waitIdle(page, 900);
     const afterSaveText = await page.locator("main").innerText();
     r.check("保存前校验磁盘版本并提示冲突", afterSaveText.includes("文件冲突：") || afterSaveText.includes("该文件已在磁盘上被修改"));
+
+    // --- saving a file in the editor refreshes git working-tree status without .git events ---
+    await closeCurrentProject(page);
+    const repoDir = path.join(workDir, "gitrepo");
+    fs.mkdirSync(repoDir, { recursive: true });
+    writeFiles(repoDir, { "src/other.ts": "export const other = 1;\n" });
+    git(repoDir, ["init", "-b", "main"]);
+    git(repoDir, ["config", "user.name", "Balsa Tester"]);
+    git(repoDir, ["config", "user.email", "tester@example.com"]);
+    git(repoDir, ["add", "-A"]);
+    git(repoDir, ["commit", "-m", "initial"]);
+    await openProject(page, repoDir);
+    await waitIdle(page, 900);
+    await page.locator('button[title="提交 (Alt+2)"]').click();
+    await waitIdle(page, 500);
+    r.check("干净仓库无待提交文件", (await page.locator("text=没有待提交的更改").count()) > 0);
+    await page.locator('button[title="项目 (Alt+1)"]').click();
+    await waitIdle(page, 300);
+    await page.locator('button[title="src"]').click();
+    await waitIdle(page, 400);
+    await page.locator('button[title="src/other.ts"]').click();
+    await waitIdle(page, 600);
+    await page.locator(".cm-content").click();
+    await page.keyboard.press("Control+End");
+    await page.keyboard.type("\nexport const changed = 2;");
+    await waitIdle(page, 2200); // auto-save debounce
+    await page.locator('button[title="提交 (Alt+2)"]').click();
+    await waitIdle(page, 900);
+    const gitPanelAfterSave = await page.locator("aside").first().innerText();
+    r.check("保存文件后待提交面板自动刷新并列出修改文件", gitPanelAfterSave.includes("更改 1 个文件") && gitPanelAfterSave.includes("other.ts"), gitPanelAfterSave.replace(/\s+/g, " ").slice(0, 160));
+    // external edit + fs-changed event with git:false must also refresh working-tree status
+    writeFiles(repoDir, { "src/other.ts": "export const other = 99;\n" });
+    await backend.emitEvent("fs-changed", { paths: [path.join(repoDir, "src/other.ts")], git: false });
+    await waitIdle(page, 900);
+    r.check("工作区文件变更事件也刷新 Git 待提交面板", (await page.locator("aside").first().innerText()).includes("other.ts"));
 
     r.check("无控制台错误", consoleErrors.filter((e) => !e.includes("favicon")).length === 0, consoleErrors.filter((e) => !e.includes("favicon")).slice(0, 3).join(" | "));
   } finally {

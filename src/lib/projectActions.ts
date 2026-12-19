@@ -225,10 +225,9 @@ function handleFsChanged(payload: { paths?: string[]; git?: boolean }): void {
   if (rels.length > 0) scheduleTreeRefresh();
   if (pkgChanged) void refreshPackages();
   if (tscRelevant && getState().tsAuto) scheduleTscCheck(2500);
-  if (payload.git) {
-    scheduleGitRefresh(450);
-    scheduleLogRefresh(450);
-  }
+  // Working tree edits change git status without touching .git, so refresh on any path change too.
+  if (payload.git || rels.length > 0) scheduleGitRefresh(450);
+  if (payload.git) scheduleLogRefresh(450);
   for (const id of reloadIds) void reloadTabFromDisk(id, false);
 }
 

@@ -452,20 +452,26 @@ export function FileTree() {
       const mod = e.ctrlKey || e.metaKey;
       if (!mod || e.shiftKey || e.altKey) return;
       const target = e.target as HTMLElement | null;
-      if (target?.closest("input, textarea, [contenteditable='true'], .cm-content, .xterm")) return;
+      if (target?.closest("input, textarea, select, [contenteditable='true']:not(.cm-content), .xterm")) return;
+      const editorEl = target?.closest(".cm-content") as HTMLElement | null;
+      const inEditableEditor = !!editorEl && editorEl.isContentEditable;
       const key = e.key.toLowerCase();
       const sel = selectedRef.current;
       if (key === "c" && sel) {
+        if (inEditableEditor && (window.getSelection()?.toString() ?? "").length > 0) return;
         e.preventDefault();
+        e.stopPropagation();
         void copyTreePath(sel.path, sel.isDir);
       } else if (key === "v" && getTreeClipboard()) {
+        if (inEditableEditor) return;
         e.preventDefault();
+        e.stopPropagation();
         const parent = sel ? (sel.isDir ? sel.path : dirname(sel.path)) : "";
         void pasteInto(parent);
       }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
   });
 
   return (

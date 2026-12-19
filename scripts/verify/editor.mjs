@@ -185,6 +185,36 @@ async function main() {
     await page.locator('button[title="docs"]').click();
     await waitIdle(page, 300);
 
+    // Ctrl+C while an editable editor has focus must copy the tree entry, not editor text
+    await page.locator('button[title="docs"]').click();
+    await waitIdle(page, 400);
+    await page.locator('button[title="docs/guide.md"]').click();
+    await waitIdle(page, 700);
+    // guide.md defaults to preview; switch to source so the editor becomes focusable
+    await page.locator('button:has-text("源码")').click();
+    await waitIdle(page, 500);
+    await page.locator(".cm-content").click();
+    await waitIdle(page, 200);
+    // select a tree file first (right-click selects without opening), then focus editor and press Ctrl+C
+    await page.locator('button[title="created.ts"]').click({ button: "right" });
+    await waitIdle(page, 200);
+    await page.locator(".fixed.inset-0.z-40").click({ position: { x: 5, y: 5 } });
+    await waitIdle(page, 200);
+    await page.locator(".cm-content").click();
+    await waitIdle(page, 200);
+    await page.keyboard.press("Control+c");
+    await waitIdle(page, 300);
+    const treeToast = await page.locator(".fixed.bottom-9").innerText();
+    r.check("编辑器聚焦且无选区时 Ctrl+C 复制树中选中文件", treeToast.includes("已复制 created.ts"), treeToast);
+    // editor still editable: typing works and Ctrl+Z is not hijacked
+    await page.keyboard.type("X");
+    await waitIdle(page, 200);
+    r.check("复制文件后编辑器仍可继续输入", (await page.locator(".cm-content").innerText()).includes("X"));
+    await page.locator('button:has-text("预览")').click();
+    await waitIdle(page, 400);
+    await page.locator('button[title="docs"]').click();
+    await waitIdle(page, 300);
+
     // --- non-UTF-8 protection ---
     await page.locator('button[title="gbk.txt"]').click();
     await waitForText(page, "无法以文本方式打开文件");

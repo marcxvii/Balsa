@@ -176,6 +176,7 @@ export async function saveTab(tabId: string, force = false, silent = false): Pro
     });
     markEditorTabDirty(tabId, stillDirty);
     if (!silent) getState().toast(`已保存 ${tab.title}`, "success");
+    scheduleGitRefresh(250);
     if (getState().tsAuto && shouldRerunTscForPath(tab.path)) {
       scheduleTscCheck(2500);
     }
