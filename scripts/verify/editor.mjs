@@ -114,6 +114,77 @@ async function main() {
       JSON.stringify(backend.explorer),
     );
 
+    // --- file tree copy / paste ---
+    await page.locator('button[title="src/renamed2.ts"]').click({ button: "right" });
+    await waitIdle(page, 200);
+    r.check("文件右键菜单提供复制与粘贴", (await page.locator('button:has-text("复制")').count()) > 0 && (await page.locator('button:has-text("粘贴")').count()) > 0);
+    r.check("未复制时粘贴按钮禁用", await page.locator('button:has-text("粘贴")').isDisabled());
+    await page.locator('button:has-text("复制")').click();
+    await waitIdle(page, 300);
+    r.check("复制文件给出提示", (await page.locator(".fixed.bottom-9").innerText()).includes("已复制 renamed2.ts"));
+    // paste into src (same name exists -> numbered copy)
+    await page.locator('button[title="src"]').click({ button: "right" });
+    await waitIdle(page, 200);
+    await page.locator('button:has-text("粘贴")').click();
+    await waitIdle(page, 800);
+    r.check(
+      "同目录粘贴同名文件自动追加副本序号",
+      fs.existsSync(path.join(root, "src", "renamed2 (副本).ts")) && (await page.locator('button[title="src/renamed2 (副本).ts"]').count()) > 0,
+    );
+    r.check("复制文件内容一致", fs.readFileSync(path.join(root, "src", "renamed2 (副本).ts"), "utf8") === fs.readFileSync(path.join(root, "src", "renamed2.ts"), "utf8"));
+    // paste into root via blank area
+    const treeBox2 = await page.locator('aside').first().boundingBox();
+    await page.mouse.click(treeBox2.x + treeBox2.width - 20, treeBox2.y + treeBox2.height - 20, { button: "right" });
+    await waitIdle(page, 200);
+    await page.locator('button:has-text("粘贴")').click();
+    await waitIdle(page, 800);
+    r.check("空白处粘贴到项目根目录", fs.existsSync(path.join(root, "renamed2.ts")) && (await page.locator('button[title="renamed2.ts"]').count()) > 0);
+    // paste again -> second copy in root
+    await page.mouse.click(treeBox2.x + treeBox2.width - 20, treeBox2.y + treeBox2.height - 20, { button: "right" });
+    await waitIdle(page, 200);
+    await page.locator('button:has-text("粘贴")').click();
+    await waitIdle(page, 800);
+    r.check("重复粘贴生成第二份副本", fs.existsSync(path.join(root, "renamed2 (副本).ts")));
+
+    // copy directory and paste into another directory
+    await page.locator('button[title="src"]').click({ button: "right" });
+    await waitIdle(page, 200);
+    await page.locator('button:has-text("复制")').click();
+    await waitIdle(page, 300);
+    await page.locator('button[title="empty-dir"]').click({ button: "right" });
+    await waitIdle(page, 200);
+    await page.locator('button:has-text("粘贴")').click();
+    await waitIdle(page, 1000);
+    r.check(
+      "复制文件夹递归粘贴到目标目录",
+      fs.existsSync(path.join(root, "empty-dir", "src", "renamed2.ts")) && fs.existsSync(path.join(root, "empty-dir", "src", "renamed2 (副本).ts")),
+    );
+    // pasting a directory into itself is rejected
+    await page.locator('button[title="src"]').click({ button: "right" });
+    await waitIdle(page, 200);
+    await page.locator('button:has-text("复制")').click();
+    await waitIdle(page, 300);
+    await page.locator('button[title="src"]').click({ button: "right" });
+    await waitIdle(page, 200);
+    await page.locator('button:has-text("粘贴")').click();
+    await waitIdle(page, 700);
+    r.check("不能把目录粘贴到它自身内部", !fs.existsSync(path.join(root, "src", "src")));
+    // keyboard shortcuts: right-click selects without opening; close menu then Ctrl+C / Ctrl+V
+    await page.locator('button[title="created.ts"]').click({ button: "right" });
+    await waitIdle(page, 200);
+    await page.locator(".fixed.inset-0.z-40").click({ position: { x: 5, y: 5 } });
+    await waitIdle(page, 200);
+    await page.keyboard.press("Control+c");
+    await waitIdle(page, 300);
+    await page.locator('button[title="docs"]').click();
+    await waitIdle(page, 300);
+    await page.keyboard.press("Control+v");
+    await waitIdle(page, 900);
+    r.check("Ctrl+C / Ctrl+V 快捷键复制粘贴到选中目录", fs.existsSync(path.join(root, "docs", "created.ts")) && (await page.locator('button[title="docs/created.ts"]').count()) > 0);
+    // collapse docs again so later steps can expand it as before
+    await page.locator('button[title="docs"]').click();
+    await waitIdle(page, 300);
+
     // --- non-UTF-8 protection ---
     await page.locator('button[title="gbk.txt"]').click();
     await waitForText(page, "无法以文本方式打开文件");

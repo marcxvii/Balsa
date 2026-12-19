@@ -948,6 +948,19 @@ export class MockBackend {
         else fs.unlinkSync(abs);
         return null;
       }
+      case "copy_path": {
+        const src = validateRel(args.srcRel);
+        const dest = validateRel(args.destRel);
+        if (src === dest) throw new Error("不能复制到自身");
+        if (dest.startsWith(`${src}/`)) throw new Error("不能把目录复制到它自身内部");
+        const absFrom = relToAbs(args.root, src);
+        const absTo = relToAbs(args.root, dest);
+        if (!fs.existsSync(absFrom)) throw new Error(`无法访问 ${src}`);
+        if (fs.existsSync(absTo)) throw new Error(`目标 ${dest} 已存在`);
+        if (!fs.existsSync(path.dirname(absTo))) throw new Error(`上级目录不存在: ${dest}`);
+        fs.cpSync(absFrom, absTo, { recursive: true, errorOnExist: true, force: false });
+        return dest;
+      }
       case "list_files":
         return collectFiles(args.root);
       case "search_text":

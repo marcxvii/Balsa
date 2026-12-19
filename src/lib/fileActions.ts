@@ -454,6 +454,77 @@ function isUnder(path: string, normBase: string): boolean {
   return norm === normBase || norm.startsWith(normBase + "/");
 }
 
+export interface FileClipboardEntry {
+  path: string;
+  isDir: boolean;
+}
+
+let treeClipboard: FileClipboardEntry | null = null;
+
+export function getTreeClipboard(): FileClipboardEntry | null {
+  return treeClipboard;
+}
+
+export function setTreeClipboard(entry: FileClipboardEntry | null): void {
+  treeClipboard = entry;
+}
+
+function copyName(name: string, isDir: boolean, index: number): string {
+  const suffix = index === 1 ? " (副本)" : ` (副本 ${index})`;
+  if (isDir) return `${name}${suffix}`;
+  const dot = name.lastIndexOf(".");
+  if (dot <= 0) return `${name}${suffix}`;
+  return `${name.slice(0, dot)}${suffix}${name.slice(dot)}`;
+}
+
+async function resolveCopyDestination(root: string, targetRel: string, name: string, isDir: boolean): Promise<string> {
+  const dir = targetRel;
+  let entries: DirEntryInfo[];
+  try {
+    entries = await api.listDir(root, dir);
+  } catch {
+    entries = [];
+  }
+  const taken = new Set(entries.map((e) => e.name.toLowerCase()));
+  const joinRel = (n: string) => (dir ? `${dir}/${n}` : n);
+  let candidate = joinRel(name);
+  if (!taken.has(name.toLowerCase())) return candidate;
+  for (let i = 1; i <= 999; i++) {
+    const next = copyName(name, isDir, i);
+    if (!taken.has(next.toLowerCase())) {
+      candidate = joinRel(next);
+      return candidate;
+    }
+  }
+  return candidate;
+}
+
+export async function pasteTreePath(targetDir: string): Promise<boolean> {
+  const s = getState();
+  const root = s.projectRoot;
+  const clip = treeClipboard;
+  if (!root || !clip) return false;
+  const srcName = basename(clip.path);
+  let dest: string;
+  try {
+    dest = await resolveCopyDestination(root, targetDir, srcName, clip.isDir);
+    await api.copyPath(root, clip.path, dest);
+  } catch (e) {
+    getState().toast(String(e), "error");
+    return false;
+  }
+  if (getState().projectRoot !== root) return false;
+  await refreshTree();
+  getState().toast(`已粘贴为 ${dest}`, "success");
+  return true;
+}
+
+export async function copyTreePath(rel: string, isDir: boolean): Promise<boolean> {
+  setTreeClipboard({ path: rel, isDir });
+  getState().toast(`已复制 ${basename(rel)}，可在目标文件夹中粘贴`, "info");
+  return true;
+}
+
 export async function refreshTree(remap?: { from: string; to: string }): Promise<void> {
   const s = getState();
   const root = s.projectRoot;

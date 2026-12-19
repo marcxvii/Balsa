@@ -1,12 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, ChevronRight, ExternalLink, FilePlus, FolderPlus, Pencil, RefreshCw, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronRight, ClipboardPaste, Copy, ExternalLink, FilePlus, FolderPlus, Pencil, RefreshCw, Trash2 } from "lucide-react";
 import { api } from "../lib/api";
 import {
+  copyTreePath,
   createTreeEntry,
   deleteTreePath,
   dirname,
+  getTreeClipboard,
   normalizePath,
   openFile,
+  pasteTreePath,
   refreshTree,
   renameTreePath,
 } from "../lib/fileActions";
@@ -39,7 +42,7 @@ interface TreeUi {
   commitInline: (name: string) => void;
   cancelInline: () => void;
   openMenu: (e: React.MouseEvent, entry: DirEntryInfo | null) => void;
-  selectPath: (path: string) => void;
+  selectPath: (path: string, isDir?: boolean) => void;
 }
 
 function gitBadge(f: GitFile): { letter: string; cls: string; title: string } {
@@ -195,7 +198,7 @@ function TreeRow({
             }`}
             style={{ paddingLeft: pad }}
             onClick={() => {
-              ui.selectPath(rel);
+              ui.selectPath(rel, true);
               void toggleDir(rel);
             }}
             onContextMenu={(e) => {
@@ -283,7 +286,7 @@ function TreeRow({
       }`}
       style={{ paddingLeft: pad + 13 }}
       onClick={() => {
-        ui.selectPath(rel);
+        ui.selectPath(rel, false);
         void openFile(rel);
       }}
       onContextMenu={(e) => {
@@ -313,7 +316,9 @@ export function FileTree() {
   const tsResult = useApp((s) => s.tsResult);
   const [inline, setInline] = useState<InlineState | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; entry: DirEntryInfo | null } | null>(null);
-  const [selectedPath, setSelectedPath] = useState<string | null>(null);
+  const [selected, setSelected] = useState<{ path: string; isDir: boolean } | null>(null);
+  const selectedPath = selected?.path ?? null;
+  const selectPath = (path: string, isDir = false) => setSelected({ path, isDir });
 
   const ctx = useMemo<TreeCtx>(() => {
     const gitFileMap = new Map<string, GitFile>();
@@ -409,15 +414,59 @@ export function FileTree() {
     cancelInline: () => setInline(null),
     openMenu: (e, entry) => {
       setCtxMenu({ x: e.clientX, y: e.clientY, entry });
-      if (entry) setSelectedPath(entry.path);
+      if (entry) selectPath(entry.path, entry.is_dir);
     },
-    selectPath: setSelectedPath,
+    selectPath,
   };
 
   const rootEntries = dirCache[""];
   const rootInline = inline && inline.kind !== "rename" && inline.parentDir === "" ? inline : null;
   const menuEntry = ctxMenu?.entry ?? null;
   const menuDir = menuEntry ? (menuEntry.is_dir ? menuEntry.path : dirname(menuEntry.path)) : "";
+  const clip = getTreeClipboard();
+
+  const pasteInto = async (parentDir: string) => {
+    setCtxMenu(null);
+    const s = getState();
+    const root = s.projectRoot;
+    if (!root) return;
+    if (parentDir && !s.expandedDirs[parentDir]) {
+      getState().patch({ expandedDirs: { ...s.expandedDirs, [parentDir]: true } });
+      try {
+        const entries = await api.listDir(root, parentDir);
+        if (getState().projectRoot === root) {
+          getState().patch({ dirCache: { ...getState().dirCache, [parentDir]: entries } });
+        }
+      } catch {
+        // paste will surface a clearer error if the target is gone
+      }
+    }
+    await pasteTreePath(parentDir);
+  };
+
+  const selectedRef = useRef<{ path: string; isDir: boolean } | null>(null);
+  selectedRef.current = selected;
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const mod = e.ctrlKey || e.metaKey;
+      if (!mod || e.shiftKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest("input, textarea, [contenteditable='true'], .cm-content, .xterm")) return;
+      const key = e.key.toLowerCase();
+      const sel = selectedRef.current;
+      if (key === "c" && sel) {
+        e.preventDefault();
+        void copyTreePath(sel.path, sel.isDir);
+      } else if (key === "v" && getTreeClipboard()) {
+        e.preventDefault();
+        const parent = sel ? (sel.isDir ? sel.path : dirname(sel.path)) : "";
+        void pasteInto(parent);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
 
   return (
     <div className="flex h-full flex-col">
@@ -504,6 +553,26 @@ export function FileTree() {
                 <div className="my-1 border-t border-border" />
                 <button
                   className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-primary hover:bg-hover"
+                  onClick={() => {
+                    const entry = menuEntry;
+                    setCtxMenu(null);
+                    void copyTreePath(entry.path, entry.is_dir);
+                  }}
+                >
+                  <Copy size={13} />
+                  复制
+                </button>
+                <button
+                  className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-hover disabled:cursor-not-allowed disabled:opacity-45"
+                  disabled={!clip}
+                  onClick={() => void pasteInto(menuEntry.is_dir ? menuEntry.path : dirname(menuEntry.path))}
+                >
+                  <ClipboardPaste size={13} />
+                  粘贴
+                </button>
+                <div className="my-1 border-t border-border" />
+                <button
+                  className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-primary hover:bg-hover"
                   onClick={() => void startCreate("new-file", menuDir)}
                 >
                   <FilePlus size={13} />
@@ -550,6 +619,15 @@ export function FileTree() {
                 >
                   <ExternalLink size={13} />
                   从资源管理器打开
+                </button>
+                <div className="my-1 border-t border-border" />
+                <button
+                  className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-hover disabled:cursor-not-allowed disabled:opacity-45"
+                  disabled={!clip}
+                  onClick={() => void pasteInto("")}
+                >
+                  <ClipboardPaste size={13} />
+                  粘贴
                 </button>
                 <div className="my-1 border-t border-border" />
                 <button

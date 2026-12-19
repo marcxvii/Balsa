@@ -236,6 +236,7 @@ pub fn run() {
             fs_ops::create_dir,
             fs_ops::rename_path,
             fs_ops::delete_path,
+            fs_ops::copy_path,
             fs_ops::list_files,
             search::search_text,
             search::replace_in_text,

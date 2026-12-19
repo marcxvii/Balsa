@@ -35,6 +35,8 @@ export const api = {
   createDir: (root: string, rel: string) => invoke<string>("create_dir", { root, rel }),
   renamePath: (root: string, rel: string, newRel: string) => invoke<string>("rename_path", { root, rel, newRel }),
   deletePath: (root: string, rel: string) => invoke<void>("delete_path", { root, rel }),
+  copyPath: (root: string, srcRel: string, destRel: string) =>
+    invoke<string>("copy_path", { root, srcRel, destRel }),
   listFiles: (root: string) => invoke<string[]>("list_files", { root }),
   searchText: (
     root: string,

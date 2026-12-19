@@ -349,6 +349,57 @@ pub async fn delete_path(root: String, rel: String) -> Result<(), String> {
         .map_err(|e| format!("delete_path 任务失败: {}", e))?
 }
 
+fn copy_dir_recursive(from: &Path, to: &Path) -> Result<(), String> {
+    fs::create_dir_all(to).map_err(|e| format!("创建目录 {} 失败: {}", to.display(), e))?;
+    let read = fs::read_dir(from).map_err(|e| format!("读取目录 {} 失败: {}", from.display(), e))?;
+    for item in read.flatten() {
+        let ft = item.file_type().map_err(|e| format!("读取文件类型失败: {}", e))?;
+        if ft.is_symlink() {
+            continue;
+        }
+        let src_child = item.path();
+        let dst_child = to.join(item.file_name());
+        if ft.is_dir() {
+            copy_dir_recursive(&src_child, &dst_child)?;
+        } else {
+            fs::copy(&src_child, &dst_child)
+                .map_err(|e| format!("复制 {} 失败: {}", src_child.display(), e))?;
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn copy_path(root: String, src_rel: String, dest_rel: String) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || copy_path_impl(&root, &src_rel, &dest_rel))
+        .await
+        .map_err(|e| format!("copy_path 任务失败: {}", e))?
+}
+
+fn copy_path_impl(root: &str, src_rel: &str, dest_rel: &str) -> Result<String, String> {
+    let src_rel = validate_rel(src_rel)?;
+    let dest_rel = validate_rel(dest_rel)?;
+    if src_rel == dest_rel {
+        return Err("不能复制到自身".to_string());
+    }
+    if dest_rel.starts_with(&format!("{}/", src_rel)) {
+        return Err("不能把目录复制到它自身内部".to_string());
+    }
+    let from = rel_to_abs(root, &src_rel);
+    let to = rel_to_abs(root, &dest_rel);
+    let meta = fs::symlink_metadata(&from).map_err(|e| format!("无法访问 {}: {}", src_rel, e))?;
+    if fs::symlink_metadata(&to).is_ok() {
+        return Err(format!("目标 {} 已存在", dest_rel));
+    }
+    ensure_parent_dir(&to, &dest_rel)?;
+    if meta.is_dir() && !meta.file_type().is_symlink() {
+        copy_dir_recursive(&from, &to)?;
+    } else {
+        fs::copy(&from, &to).map_err(|e| format!("复制 {} 失败: {}", src_rel, e))?;
+    }
+    Ok(dest_rel)
+}
+
 fn delete_path_impl(root: &str, rel: &str) -> Result<(), String> {
     let rel = validate_rel(rel)?;
     let abs = rel_to_abs(root, &rel);
@@ -610,5 +661,27 @@ mod tests {
     fn eol_detects_lf_and_normalizes_lone_cr() {
         assert_eq!(detect_eol("a\nb\n"), "lf");
         assert_eq!(normalize_eol("a\rb\r\nc"), "a\nb\nc");
+    }
+
+    #[test]
+    fn copy_file_and_dir_tree() {
+        let td = TempDir::new("copy");
+        let root = td.root();
+        fs::create_dir_all(td.0.join("src").join("sub")).unwrap();
+        fs::write(td.0.join("src").join("a.ts"), "a").unwrap();
+        fs::write(td.0.join("src").join("sub").join("b.ts"), "b").unwrap();
+
+        assert_eq!(copy_path_impl(&root, "src/a.ts", "src/a (copy).ts").unwrap(), "src/a (copy).ts");
+        assert_eq!(fs::read_to_string(td.0.join("src").join("a (copy).ts")).unwrap(), "a");
+
+        fs::create_dir(td.0.join("backup")).unwrap();
+        assert_eq!(copy_path_impl(&root, "src", "backup/src").unwrap(), "backup/src");
+        assert_eq!(fs::read_to_string(td.0.join("backup").join("src").join("sub").join("b.ts")).unwrap(), "b");
+
+        assert!(copy_path_impl(&root, "src", "src/sub/inside").unwrap_err().contains("自身内部"));
+        assert!(copy_path_impl(&root, "src", "src").is_err());
+        assert!(copy_path_impl(&root, "src/a.ts", "backup/src/a.ts").is_err());
+        assert!(copy_path_impl(&root, "missing.ts", "x.ts").is_err());
+        assert!(copy_path_impl(&root, "src", ".git/x").is_err());
     }
 }
