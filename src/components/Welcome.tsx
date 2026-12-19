@@ -4,6 +4,7 @@ import { Clock, FolderGit2, FolderOpen, Plus, Star, X } from "lucide-react";
 import { basename } from "../lib/fileActions";
 import { openFavoriteProject, openProject } from "../lib/projectActions";
 import { normalizeFavoritePath, useApp } from "../lib/store";
+import logo from "../assets/logo.png";
 import { ThemeMenu } from "./ThemeMenu";
 
 export async function pickProjectFolder(): Promise<void> {
@@ -96,15 +97,12 @@ export function Welcome() {
 
       <div className="mx-auto flex min-h-full max-w-[680px] flex-col justify-center px-6 py-12">
         <div className="flex items-center gap-4">
-          <div
-            className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl text-[28px] font-bold text-white"
-            style={{
-              background: "linear-gradient(135deg, var(--accent) 0%, var(--accent-hover) 100%)",
-              boxShadow: "0 10px 30px color-mix(in srgb, var(--accent) 35%, transparent)",
-            }}
-          >
-            B
-          </div>
+          <img
+            src={logo}
+            alt="Balsa"
+            className="h-16 w-16 shrink-0 select-none object-contain drop-shadow-[0_8px_18px_rgba(0,0,0,0.28)]"
+            draggable={false}
+          />
           <div>
             <h1 className="text-[26px] font-semibold tracking-tight">Balsa</h1>
             <p className="mt-0.5 text-[13px] text-secondary">

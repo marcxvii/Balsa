@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { Update } from "@tauri-apps/plugin-updater";
 import { Download, Minus, Plus, RefreshCw, X } from "lucide-react";
 import { THEMES, useApp } from "../lib/store";
+import logo from "../assets/logo.png";
 import {
   checkForUpdate,
   downloadAndInstallUpdate,
@@ -157,7 +158,15 @@ export function SettingsDialog() {
         aria-label="设置"
       >
         <div className="flex shrink-0 items-center justify-between border-b border-border px-4 py-3">
-          <h3 className="text-[15px] font-semibold text-primary">设置</h3>
+          <div className="flex items-center gap-2">
+            <img
+              src={logo}
+              alt="Balsa"
+              className="h-[18px] w-[18px] shrink-0 select-none object-contain"
+              draggable={false}
+            />
+            <h3 className="text-[15px] font-semibold text-primary">设置</h3>
+          </div>
           <button className="icon-btn h-6 w-6" onClick={close} title="关闭 (Esc)">
             <X size={14} />
           </button>

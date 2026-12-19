@@ -28,6 +28,7 @@ import {
   openPushDialog,
 } from "../lib/gitActions";
 import { closeProject, openFavoriteProject } from "../lib/projectActions";
+import logo from "../assets/logo.png";
 import { normalizeFavoritePath, useApp } from "../lib/store";
 import { BranchMenu } from "./BranchMenu";
 import { ThemeMenu } from "./ThemeMenu";
@@ -105,6 +106,12 @@ export function TopBar() {
     <header className="chrome-surface relative z-30 flex h-[40px] shrink-0 items-center gap-1.5 border-b border-border bg-panel px-2">
       {/* Project switcher */}
       <div className="relative flex items-center">
+        <img
+          src={logo}
+          alt="Balsa"
+          className="mr-0.5 h-[22px] w-[22px] shrink-0 select-none object-contain"
+          draggable={false}
+        />
         <button
           className="btn btn-ghost btn-sm h-7 max-w-[210px] px-1.5"
           onClick={() => {
