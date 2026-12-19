@@ -767,6 +767,11 @@ function looksLikeNonFastForward(lower) {
 }
 
 function pushImpl(root) {
+  const op0 = detectOperation(root);
+  if (op0) {
+    const label = { merge: "合并（merge）", rebase: "变基（rebase）", "cherry-pick": "cherry-pick", revert: "revert" }[op0] ?? "冲突";
+    return opResult({ ok: false, message: `仓库正处于${label}中断状态，请先解决冲突后再 Push` });
+  }
   const branchOut = runGit(root, ["rev-parse", "--abbrev-ref", "HEAD"]);
   const branch = branchOut.stdout.trim();
   if (!branchOut.success || !branch || branch === "HEAD") {
@@ -982,6 +987,23 @@ export class MockBackend {
         return opResult({ ok: out.success, message: out.success ? "Fetch 完成" : "Fetch 失败，请查看原始输出", output: combined(out) });
       }
       case "git_pull": {
+        const op0 = detectOperation(args.root);
+        if (op0) {
+          const [, files] = conflictSnapshot(args.root);
+          const label = { merge: "合并（merge）", rebase: "变基（rebase）", "cherry-pick": "cherry-pick", revert: "revert" }[op0] ?? "冲突";
+          return opResult({ ok: false, conflict: true, conflict_files: files, operation: op0, message: `仓库正处于${label}中断状态，请先处理当前冲突，再执行 Pull` });
+        }
+        if (!runGit(args.root, ["rev-parse", "--verify", "--quiet", "HEAD"]).success) {
+          return opResult({ ok: false, message: "当前分支尚无提交，无法 Pull（请先提交）" });
+        }
+        const curBr = runGit(args.root, ["rev-parse", "--abbrev-ref", "HEAD"]);
+        if (curBr.success && curBr.stdout.trim() === "HEAD") {
+          return opResult({ ok: false, output: combined(curBr), message: "当前处于分离头指针状态，无法 Pull，请先切换回分支" });
+        }
+        const up0 = runGit(args.root, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]);
+        if (!up0.success || !up0.stdout.trim()) {
+          return opResult({ ok: false, output: combined(up0), message: "当前分支未设置上游分支，无法 Pull；请先 Push 设置上游分支" });
+        }
         const gitArgs = args.mode === "rebase" ? ["pull", "--rebase"] : ["pull", "--no-rebase", "--no-edit"];
         const out = runGit(args.root, gitArgs);
         const [operation, files] = conflictSnapshot(args.root);
@@ -1066,7 +1088,12 @@ export class MockBackend {
           gitArgs = exists ? ["checkout", local] : ["checkout", "-b", local, "--track", target];
         } else gitArgs = ["checkout", target];
         const out = runGit(args.root, gitArgs);
-        return opResult({ ok: out.success, output: combined(out), message: out.success ? `已切换到 ${target}` : "切换失败，请查看原始输出" });
+        let message = out.success ? `已切换到 ${target}` : "切换失败，请查看原始输出";
+        if (out.success && !args.remote) {
+          const head = runGit(args.root, ["rev-parse", "--abbrev-ref", "HEAD"]);
+          if (head.success && head.stdout.trim() === "HEAD") message = `已签出修订 ${target}（分离头指针）`;
+        }
+        return opResult({ ok: out.success, output: combined(out), message });
       }
       case "git_create_branch": {
         const name = String(args.name ?? "").trim();
@@ -1199,7 +1226,11 @@ export class MockBackend {
         const branch = String(args.branch ?? "").trim() || "HEAD";
         gitArgs.push(branch);
         const out = runGit(args.root, gitArgs);
-        if (!out.success) throw new Error(`git log 失败: ${out.stderr.trim()}`);
+        if (!out.success) {
+          const err = out.stderr.toLowerCase();
+          if (err.includes("does not have any commits yet") || err.includes("unknown revision") || err.includes("does not exist")) return [];
+          throw new Error(`git log 失败: ${out.stderr.trim()}`);
+        }
         const commits = [];
         for (const raw of out.stdout.split("\x1e")) {
           const rec = raw.replace(/^[\r\n]+/, "");

@@ -8,8 +8,8 @@
 
 1. ~~**Phase 0 真机验证与修补**~~（已完成）：界面路径由 `scripts/verify/` 无头套件覆盖；`setup.exe` 安装/卸载、WebStorm 真实唤起、真实 Rust 后端抽检已由用户在真实桌面确认。
 2. ~~**Phase 0.5 性能基线度量**~~（已完成）：Release 构建实测记录在下方，全部指标达标（空工作台专用工作集仅超 1.7%，已确认不立项优化）。
-3. **Phase 0.6 用户实测反馈修补**（下一步，4 项，见下方）：只修这 4 个问题，不扩展新功能。
-4. **Phase 0.7 最终 Git 专项 bug 测试与收尾**（本阶段收尾）：补齐未覆盖的 Git / 界面边界路径并回归；完成后本阶段结束，后续想法等用户补充。
+3. ~~**Phase 0.6 用户实测反馈修补**~~（已完成）：自动保存、Git 日志自动刷新、文件树从资源管理器打开、Markdown 预览查找、文件树复制/粘贴、Git 待提交面板从资源管理器打开及跟随实测反馈的修复均已落地并通过 `scripts/verify/` 回归。
+4. ~~**Phase 0.7 最终 Git 专项 bug 测试与收尾**~~（已完成）：补齐未覆盖的 Git / 界面边界路径（`edge.mjs` 48 项 + `git_tests.rs` 5 个边界用例）并全量回归；Phase 0 系列验证/修补/度量全部结束，后续想法等用户补充。
 
 > 验证方式：界面路径用独立端口的 headless 浏览器 + mock IPC 自动化（`scripts/` 下沉淀可复用脚本），后端路径用 `cargo test`；涉及真实桌面交互的项（安装包、WebStorm 唤起）以用户手动确认结果为准，不抢占用户桌面。
 
@@ -103,7 +103,7 @@ npm run version:check        # 校验版本一致（CI 使用）
 
 目标：把「写完但没实点」的路径逐个过一遍，发现 bug 就地修。
 
-**验证底座（2026-12-19 已建）**：`scripts/verify/` 提供可复用的无头验证脚本，基于真实 Vite 前端 + headless Chrome + Node 侧 mock 后端（真实文件系统与真实 `git` CLI，命令契约对齐 `src-tauri/src`）。运行 `node scripts/verify/all.mjs` 跑全部套件；单个套件：`git-flow.mjs`（Git 日常流）、`conflict.mjs`（冲突三选一/强推/lease 被拒）、`features.mjs`（tsc/热刷新/Umi/monorepo）、`editor.mjs`（文件树/编码保护/终端/搜索/设置/快捷键/Markdown）。注意：mock 后端无法替代真实 Rust 命令路径，涉及真实进程/安装包的项仍需单独确认。
+**验证底座（2026-12-19 已建）**：`scripts/verify/` 提供可复用的无头验证脚本，基于真实 Vite 前端 + headless Chrome + Node 侧 mock 后端（真实文件系统与真实 `git` CLI，命令契约对齐 `src-tauri/src`）。运行 `node scripts/verify/all.mjs` 跑全部套件；单个套件：`git-flow.mjs`（Git 日常流）、`conflict.mjs`（冲突三选一/强推/lease 被拒）、`features.mjs`（tsc/热刷新/Umi/monorepo）、`editor.mjs`（文件树/编码保护/终端/搜索/设置/快捷键/Markdown）、`edge.mjs`（空仓库/分离头指针/无上游/中断状态/部分提交删除重命名/二进制 Diff/日志分页与 tag 泳道/关闭未保存标签/tsc 取消刷新/Markdown 热刷新）。注意：mock 后端无法替代真实 Rust 命令路径，涉及真实进程/安装包的项仍需单独确认。
 
 - [x] **Git 日常流界面实测（`git-flow.mjs`，29/29）**：暂存/部分提交（排除未跟踪文件）、工作区 Diff、提交并推送预览、独立推送、Fetch 落后计数、Pull(merge)、Pull(rebase)、新建/切换/删除分支、amend（自动填入上次消息）、丢弃改动、日志面板加载/搜索/详情/提交 Diff、merge 提交泳道图多列与详情
 - [x] **冲突三选一与强推实测（`conflict.mjs`，24/24）**：Pull 冲突对话框三选项与二次确认、取消保持现场、覆盖本地（重置为远端）、非快进推送拒绝、未 Fetch 时 lease 拒绝→Fetch 并核对→重新确认、确认后远端被他人推送导致 `--force-with-lease` 被拒且他人提交保留、重新 Fetch 后强推成功
@@ -111,7 +111,7 @@ npm run version:check        # 校验版本一致（CI 使用）
 - [x] **编辑器/终端/搜索/设置/WebStorm/Markdown 实测（`editor.mjs`，34/34）**：文件树新建/重命名/删除（含取消与已打开标签同步）、GBK/UTF-16/二进制只读保护且原字节未变、Ctrl+S 保存、CRLF 保持、Ctrl+E 只读切换、Alt+Z 自动换行持久化、全局搜索、终端会话/回显/退出码/多行粘贴确认/查找/关闭 `pty_kill`、设置面板、字号快捷键、WebStorm 失败提示并复制路径、Markdown 预览渲染与相对链接
 - [x] 真实 Rust 后端路径复核：`cargo test`（47 项）全绿；用户已在 `npm run app:dev` 真实后端下抽检打开项目 → 编辑保存 → Git 提交/推送
 - [x] 实际跑一遍 `setup.exe` 安装 → 启动 → 卸载：用户已在真实桌面完成实测
-- [ ] 补充：分支签出修订（detached HEAD）界面路径、放弃未保存修改关闭标签确认、tsc 手动取消/刷新按钮、Markdown 外部更新实时刷新（当前套件未覆盖，并入 Phase 0.7 最终测试收尾）
+- [x] 补充：分支签出修订（detached HEAD）界面路径、放弃未保存修改关闭标签确认、tsc 手动取消/刷新按钮、Markdown 外部更新实时刷新（已并入 Phase 0.7 的 `edge.mjs` 覆盖）
 
 ## Phase 0.5：性能基线度量（Phase 0 之后）
 
@@ -164,14 +164,16 @@ npm run version:check        # 校验版本一致（CI 使用）
   - 2026-12-19 真机复测沉淀：新增 `scripts/verify/real-app.mjs`，用独立 identifier 构建的 Release 程序 + 真实 Rust 后端 + 隔离隐藏桌面 + CDP 真实键鼠事件验证（`Ctrl+C` 复制/`Ctrl+V` 粘贴/自动保存后 Git 面板自动刷新/右键菜单），11/11 通过。根因核对：用户当时安装的 `D:\Balsa\balsa.exe` 为 v0.1.7（18:25 构建），而 Ctrl+C 与保存后刷新修复随 `49a9d0f` 进入 v0.1.8（18:41 构建），并非代码未生效
   - 2026-12-19 用户反馈「已复制但去任意目录粘贴无效」根因：文件树复制此前只写入应用内内存剪贴板，未写入系统剪贴板。已新增 `copy_paths_to_clipboard` 命令（Windows 用 `CF_HDROP` 写入 UTF-16 路径列表，支持资源管理器/其他程序粘贴），复制时同时写入系统剪贴板；`system.rs` 加 `hdrop_encodes_header_and_wide_paths` 单测，`editor.mjs` 加系统剪贴板路径断言，`real-app.mjs` 用真实 PowerShell `Clipboard::GetFileDropList()` 验证真实剪贴板内容（12/12）
 
-## Phase 0.7：最终 Git 专项 bug 测试与收尾（Phase 0.6 之后，本阶段收尾）
+## Phase 0.7：最终 Git 专项 bug 测试与收尾（2026-12-19 已完成，本阶段收尾）
 
 目标：对尚未覆盖的 Git 与界面边界路径做一次集中补测与修补，完成后本阶段结束，不再新增功能。
 
-- [ ] 补入 `scripts/verify/` 未覆盖界面路径：分支签出修订（detached HEAD）、放弃未保存修改关闭标签确认、tsc 手动取消/刷新按钮、Markdown 外部更新实时刷新
-- [ ] Git 专项边界测试（后端 `git_tests.rs` + 界面套件）：空仓库/尚无提交、detached HEAD 下各操作提示、未设置 upstream 的分支推送/拉取、重命名与删除文件的部分提交、二进制文件 Diff、多提交分页加载、带 tag/远程分支的泳道图、仓库处于 merge/rebase 中断状态时重复触发 Pull/Push 的提示
-- [ ] 修复本轮测试发现的问题，跑全量 `node scripts/verify/all.mjs`、`npm run typecheck`、`cargo test`、`npm run build`
-- [ ] 本阶段收尾：更新路线图状态并提交推送，后续想法等用户补充
+- [x] 补入 `scripts/verify/` 未覆盖界面路径：分支签出修订（detached HEAD）、放弃未保存修改关闭标签确认、tsc 手动取消/刷新按钮、Markdown 外部更新实时刷新——新增 `scripts/verify/edge.mjs`（48 项）并接入 `all.mjs`
+- [x] Git 专项边界测试（后端 `git_tests.rs` + 界面套件）：空仓库/尚无提交、detached HEAD 下各操作提示、未设置 upstream 的分支推送/拉取、重命名与删除文件的部分提交、二进制文件 Diff、多提交分页加载、带 tag/远程分支的泳道图、仓库处于 merge/rebase 中断状态时重复触发 Pull/Push 的提示
+  - 修复/增强：`git_log` 空仓库返回空列表不再报错；`git_pull` / `git_push` 在分离头指针、未设置上游、空仓库尚无提交、merge/rebase/cherry-pick/revert 中断状态下返回明确提示（不再落到裸报错）；`git_checkout` 签出修订进入分离头指针时提示「已签出修订 …（分离头指针）」；`mock-backend.mjs` 同步上述契约
+  - `git_tests.rs` 新增 5 个边界测试（`empty_repo_edge_cases`、`detached_head_and_no_upstream_edges`、`interrupted_merge_or_rebase_blocks_pull_and_push`、`partial_commit_staged_delete_and_rename_old_side`、`log_refs_tags_remote_branches_and_pagination_bounds`），`cargo test` 55 项全绿
+- [x] 全量验证通过：`node scripts/verify/all.mjs`（git-flow 38 + conflict 24 + features 30 + editor 72 + edge 48 共 212 项）、`npm run typecheck`、`cargo test`（55 项）、`npm run build`
+- [x] 本阶段收尾：更新路线图状态并提交推送，Phase 0 系列验证/修补/度量全部结束，后续想法等用户补充
 
 ## Phase 1：日常体验打磨（V1.1，全部限定在 6 项核心体验内）
 

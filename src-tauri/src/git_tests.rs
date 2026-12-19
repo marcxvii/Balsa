@@ -1099,3 +1099,364 @@ async fn stale_snapshot_rejects_discard() {
     );
     assert_eq!(read(&fx.local, "tracked.txt"), "local edit\n");
 }
+
+#[tokio::test]
+async fn empty_repo_edge_cases() {
+    let fx = fixture("empty");
+    let local = root_str(&fx.local);
+
+    let st = git_status(local.clone()).await.unwrap();
+    assert!(st.is_repo);
+    assert_eq!(st.branch.as_deref(), Some("main"));
+    assert!(st.head.is_none());
+    assert!(!st.detached);
+
+    // log must not error on an unborn branch
+    let log = git_log(local.clone(), None, None, None, None, None)
+        .await
+        .unwrap();
+    assert!(log.is_empty());
+
+    let branches = git_branches(local.clone()).await.unwrap();
+    assert_eq!(branches.current.as_deref(), Some("main"));
+    assert!(branches.branches.iter().any(|b| b.name == "main" && b.current));
+
+    // pull without commits gets a clear message, not raw failure text
+    let pull = git_pull(local.clone(), "merge".into()).await.unwrap();
+    assert!(!pull.ok);
+    assert!(
+        pull.message.as_deref().unwrap_or("").contains("尚无提交"),
+        "message: {:?}",
+        pull.message
+    );
+
+    // push gets a clear message
+    let push = git_push(local.clone()).await.unwrap();
+    assert!(!push.ok);
+    assert!(push.message.is_some());
+
+    // first commit on unborn branch still works, then push -u origin main
+    write(&fx.local, "first.txt", "hello\n");
+    let c = git_commit(local.clone(), "first".into(), None, true, None)
+        .await
+        .unwrap();
+    assert!(c.ok, "{}", c.output);
+    let push = git_push(local.clone()).await.unwrap();
+    assert!(push.ok, "{}", push.output);
+    assert_eq!(
+        git(&fx.remote, &["rev-parse", "refs/heads/main"]).trim(),
+        git(&fx.local, &["rev-parse", "HEAD"]).trim()
+    );
+    let st = git_status(local.clone()).await.unwrap();
+    assert_eq!(st.upstream.as_deref(), Some("origin/main"));
+
+    // git_working_diff on an unborn repo treats HEAD as empty
+    write(&fx.local, "draft.txt", "draft\n");
+    let diff = git_working_diff(local.clone(), "draft.txt".into(), None)
+        .await
+        .unwrap();
+    assert_eq!(diff.original, "");
+    assert_eq!(diff.modified, "draft\n");
+}
+
+#[tokio::test]
+async fn detached_head_and_no_upstream_edges() {
+    let fx = fixture("detached");
+    let local = root_str(&fx.local);
+    write(&fx.local, "a.txt", "one\n");
+    assert!(
+        git_commit(local.clone(), "first".into(), None, true, None)
+            .await
+            .unwrap()
+            .ok
+    );
+    assert!(git_push(local.clone()).await.unwrap().ok);
+    write(&fx.local, "a.txt", "two\n");
+    assert!(
+        git_commit(local.clone(), "second".into(), None, true, None)
+            .await
+            .unwrap()
+            .ok
+    );
+    assert!(git_push(local.clone()).await.unwrap().ok);
+
+    // branch without upstream: pull refuses clearly, push sets upstream via -u
+    assert!(git_create_branch(local.clone(), "local-only".into(), Some(true))
+        .await
+        .unwrap()
+        .ok);
+    let pull = git_pull(local.clone(), "merge".into()).await.unwrap();
+    assert!(!pull.ok);
+    assert!(
+        pull.message.as_deref().unwrap_or("").contains("未设置上游分支"),
+        "message: {:?}",
+        pull.message
+    );
+    let push = git_push(local.clone()).await.unwrap();
+    assert!(push.ok, "{}", push.output);
+    let st = git_status(local.clone()).await.unwrap();
+    assert_eq!(st.branch.as_deref(), Some("local-only"));
+    assert_eq!(st.upstream.as_deref(), Some("origin/local-only"));
+
+    // checkout a revision -> detached HEAD
+    let head = git(&fx.local, &["rev-parse", "main~1"]).trim().to_string();
+    let co = git_checkout(local.clone(), head.clone(), None).await.unwrap();
+    assert!(co.ok, "{}", co.output);
+    let st = git_status(local.clone()).await.unwrap();
+    assert!(st.detached);
+    assert!(st.branch.is_none());
+    assert_eq!(st.head.as_deref(), Some(head.as_str()));
+
+    // detached pull / push / take-local / take-remote all give clear messages
+    let pull = git_pull(local.clone(), "merge".into()).await.unwrap();
+    assert!(!pull.ok);
+    assert!(
+        pull.message.as_deref().unwrap_or("").contains("分离头指针"),
+        "message: {:?}",
+        pull.message
+    );
+    let push = git_push(local.clone()).await.unwrap();
+    assert!(!push.ok);
+    assert!(
+        push.message.as_deref().unwrap_or("").contains("分离头指针"),
+        "message: {:?}",
+        push.message
+    );
+    let tl = git_resolve_take_local(local.clone(), None, None).await.unwrap();
+    assert!(!tl.ok);
+    assert!(
+        tl.message.as_deref().unwrap_or("").contains("分离头指针"),
+        "message: {:?}",
+        tl.message
+    );
+    let tr = git_resolve_take_remote(local.clone(), None).await.unwrap();
+    assert!(!tr.ok);
+    assert!(
+        tr.message.as_deref().unwrap_or("").contains("无法确定当前分支"),
+        "message: {:?}",
+        tr.message
+    );
+
+    // commit on detached HEAD works, then switching back to branch resumes normal ops
+    write(&fx.local, "detached.txt", "x\n");
+    let c = git_commit(local.clone(), "detached commit".into(), None, true, None)
+        .await
+        .unwrap();
+    assert!(c.ok, "{}", c.output);
+    assert!(
+        git_checkout(local.clone(), "main".into(), None)
+            .await
+            .unwrap()
+            .ok
+    );
+    let st = git_status(local.clone()).await.unwrap();
+    assert!(!st.detached);
+    assert_eq!(st.branch.as_deref(), Some("main"));
+}
+
+#[tokio::test]
+async fn interrupted_merge_or_rebase_blocks_pull_and_push() {
+    let fx = fixture("interrupted");
+    let local = root_str(&fx.local);
+    write(&fx.local, "f.txt", "base\n");
+    assert!(
+        git_commit(local.clone(), "base".into(), None, true, None)
+            .await
+            .unwrap()
+            .ok
+    );
+    assert!(git_push(local.clone()).await.unwrap().ok);
+    let other = fx.clone_remote("other");
+    write(&other, "f.txt", "remote\n");
+    commit_all(&other, "remote");
+    git(&other, &["push"]);
+    write(&fx.local, "f.txt", "local\n");
+    assert!(
+        git_commit(local.clone(), "local".into(), None, true, None)
+            .await
+            .unwrap()
+            .ok
+    );
+
+    let pull = git_pull(local.clone(), "merge".into()).await.unwrap();
+    assert!(pull.conflict, "{}", pull.output);
+    let before_head = git(&fx.local, &["rev-parse", "HEAD"]).trim().to_string();
+
+    // Re-triggering pull/push during a merge interruption is refused clearly and leaves state intact
+    for mode in ["merge", "rebase"] {
+        let again = git_pull(local.clone(), mode.into()).await.unwrap();
+        assert!(!again.ok);
+        assert!(again.conflict);
+        assert_eq!(again.operation.as_deref(), Some("merge"));
+        assert_eq!(again.conflict_files, vec!["f.txt".to_string()]);
+        assert!(
+            again.message.as_deref().unwrap_or("").contains("合并（merge）中断状态"),
+            "message: {:?}",
+            again.message
+        );
+    }
+    let push = git_push(local.clone()).await.unwrap();
+    assert!(!push.ok);
+    assert!(
+        push.message.as_deref().unwrap_or("").contains("合并（merge）中断状态"),
+        "message: {:?}",
+        push.message
+    );
+    let st = git_status(local.clone()).await.unwrap();
+    assert_eq!(st.operation.as_deref(), Some("merge"));
+    assert_eq!(st.conflicted, vec!["f.txt".to_string()]);
+    assert_eq!(git(&fx.local, &["rev-parse", "HEAD"]).trim(), before_head);
+
+    // Abort the merge and recreate as rebase conflict
+    git(&fx.local, &["merge", "--abort"]);
+    let pull = git_pull(local.clone(), "rebase".into()).await.unwrap();
+    assert!(pull.conflict, "{}", pull.output);
+    assert_eq!(pull.operation.as_deref(), Some("rebase"));
+    let again = git_pull(local.clone(), "merge".into()).await.unwrap();
+    assert!(!again.ok);
+    assert!(
+        again.message.as_deref().unwrap_or("").contains("变基（rebase）中断状态"),
+        "message: {:?}",
+        again.message
+    );
+    let push = git_push(local.clone()).await.unwrap();
+    assert!(!push.ok);
+    assert!(
+        push.message.as_deref().unwrap_or("").contains("变基（rebase）中断状态"),
+        "message: {:?}",
+        push.message
+    );
+    assert_eq!(
+        git_status(local.clone()).await.unwrap().operation.as_deref(),
+        Some("rebase")
+    );
+}
+
+#[tokio::test]
+async fn partial_commit_staged_delete_and_rename_old_side() {
+    let fx = fixture("partial-rename-delete");
+    let local = root_str(&fx.local);
+    write(&fx.local, "keep.txt", "keep\n");
+    write(&fx.local, "remove-me.txt", "bye\n");
+    write(&fx.local, "old-name.txt", "rename body\n");
+    assert!(
+        git_commit(local.clone(), "base".into(), None, true, None)
+            .await
+            .unwrap()
+            .ok
+    );
+
+    // staged deletion only commit
+    git(&fx.local, &["rm", "-q", "remove-me.txt"]);
+    let c = git_commit(
+        local.clone(),
+        "delete file".into(),
+        Some(vec!["remove-me.txt".into()]),
+        false,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(c.ok, "{}", c.output);
+    assert!(!fx.local.join("remove-me.txt").exists());
+    let detail = git_show_commit(
+        local.clone(),
+        git(&fx.local, &["rev-parse", "HEAD"]).trim().to_string(),
+    )
+    .await
+    .unwrap();
+    let f = detail
+        .files
+        .iter()
+        .find(|f| f.path == "remove-me.txt")
+        .expect("deleted file listed");
+    assert_eq!(f.status, "D");
+
+    // staged rename: partial commit including old + new keeps the rename; excluding others
+    git(&fx.local, &["mv", "old-name.txt", "new-name.txt"]);
+    write(&fx.local, "unrelated.txt", "not committed\n");
+    let c = git_commit(
+        local.clone(),
+        "rename file".into(),
+        Some(vec!["new-name.txt".into(), "old-name.txt".into()]),
+        false,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(c.ok, "{}", c.output);
+    let committed = git(&fx.local, &["show", "--name-status", "--format=", "HEAD"]);
+    assert!(committed.contains("R100") || committed.contains("new-name.txt"));
+    assert!(committed.contains("old-name.txt"));
+    assert!(!committed.contains("unrelated.txt"), "unselected file leaked: {}", committed);
+    assert!(fx.local.join("unrelated.txt").exists());
+    let st = git_status(local.clone()).await.unwrap();
+    assert!(st.files.iter().any(|f| f.path == "unrelated.txt" && f.untracked));
+}
+
+#[tokio::test]
+async fn log_refs_tags_remote_branches_and_pagination_bounds() {
+    let fx = fixture("refs");
+    let local = root_str(&fx.local);
+    write(&fx.local, "a.txt", "1\n");
+    assert!(
+        git_commit(local.clone(), "v1 commit".into(), None, true, None)
+            .await
+            .unwrap()
+            .ok
+    );
+    assert!(git_push(local.clone()).await.unwrap().ok);
+    git(&fx.local, &["tag", "v1.0.0"]);
+    git(&fx.local, &["branch", "feature/x"]);
+    git(&fx.local, &["checkout", "-q", "feature/x"]);
+    write(&fx.local, "b.txt", "2\n");
+    assert!(
+        git_commit(local.clone(), "feature commit".into(), None, true, None)
+            .await
+            .unwrap()
+            .ok
+    );
+    let res = git_push(local.clone()).await.unwrap();
+    assert!(res.ok, "{}", res.output);
+    git(&fx.local, &["checkout", "-q", "main"]);
+
+    let log = git_log(local.clone(), None, None, None, None, None)
+        .await
+        .unwrap();
+    // HEAD is main, so the log contains only main's commit, carrying tag + remote refs
+    assert_eq!(log.len(), 1);
+    let refs = &log[0].refs;
+    assert!(refs.iter().any(|r| r == "HEAD"), "refs: {:?}", refs);
+    assert!(refs.iter().any(|r| r == "main"), "refs: {:?}", refs);
+    assert!(refs.iter().any(|r| r == "tag: v1.0.0"), "refs: {:?}", refs);
+    assert!(refs.iter().any(|r| r == "origin/main"), "refs: {:?}", refs);
+
+    let remote_log = git_log(
+        local.clone(),
+        Some("origin/feature/x".into()),
+        None,
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(remote_log[0].subject, "feature commit");
+
+    // pagination: skip past the end yields empty; limit clamps sensibly
+    let past = git_log(local.clone(), None, None, None, Some(50), Some(10))
+        .await
+        .unwrap();
+    assert!(past.is_empty());
+    let page = git_log(local.clone(), None, None, None, Some(0), Some(1))
+        .await
+        .unwrap();
+    assert_eq!(page.len(), 1);
+    let all = git_log(local.clone(), None, None, None, None, None)
+        .await
+        .unwrap();
+    assert_eq!(all.len(), 1);
+    let branches = git_branches(local.clone()).await.unwrap();
+    assert!(branches.branches.iter().any(|b| b.name == "feature/x" && !b.remote && !b.current));
+    assert!(branches.branches.iter().any(|b| b.name == "origin/feature/x" && b.remote));
+}

@@ -4,7 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const dir = path.dirname(fileURLToPath(import.meta.url));
-const suites = ["git-flow.mjs", "conflict.mjs", "features.mjs", "editor.mjs"];
+const suites = ["git-flow.mjs", "conflict.mjs", "features.mjs", "editor.mjs", "edge.mjs"];
 const results = [];
 for (const suite of suites) {
   console.log(`\n===== ${suite} =====`);

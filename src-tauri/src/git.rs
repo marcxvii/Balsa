@@ -503,10 +503,65 @@ pub async fn git_fetch(root: String) -> Result<GitOpResult, String> {
     })
 }
 
+fn operation_label(op: &str) -> &'static str {
+    match op {
+        "merge" => "合并（merge）",
+        "rebase" => "变基（rebase）",
+        "cherry-pick" => "cherry-pick",
+        "revert" => "revert",
+        _ => "冲突",
+    }
+}
+
 #[tauri::command]
 pub async fn git_pull(root: String, mode: String) -> Result<GitOpResult, String> {
     let path = Path::new(&root);
     let _lock = crate::state::shared_git_locks().acquire(path).await;
+    if let Some(op) = detect_operation(path).await {
+        let (_, files) = conflict_snapshot(path).await;
+        return Ok(GitOpResult {
+            ok: false,
+            conflict: true,
+            conflict_files: files,
+            operation: Some(op.clone()),
+            message: Some(format!(
+                "仓库正处于{}中断状态，请先处理当前冲突，再执行 Pull",
+                operation_label(&op)
+            )),
+            ..Default::default()
+        });
+    }
+    let head = run_git(path, &sv(&["rev-parse", "--verify", "--quiet", "HEAD"])).await?;
+    if !head.success {
+        return Ok(GitOpResult {
+            ok: false,
+            output: combined(&head),
+            message: Some("当前分支尚无提交，无法 Pull（请先提交）".to_string()),
+            ..Default::default()
+        });
+    }
+    let cur_branch = run_git(path, &sv(&["rev-parse", "--abbrev-ref", "HEAD"])).await?;
+    if cur_branch.success && cur_branch.stdout.trim() == "HEAD" {
+        return Ok(GitOpResult {
+            ok: false,
+            output: combined(&cur_branch),
+            message: Some("当前处于分离头指针状态，无法 Pull，请先切换回分支".to_string()),
+            ..Default::default()
+        });
+    }
+    let up = run_git(
+        path,
+        &sv(&["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]),
+    )
+    .await?;
+    if !up.success || up.stdout.trim().is_empty() {
+        return Ok(GitOpResult {
+            ok: false,
+            output: combined(&up),
+            message: Some("当前分支未设置上游分支，无法 Pull；请先 Push 设置上游分支".to_string()),
+            ..Default::default()
+        });
+    }
     let args = if mode == "rebase" {
         sv(&["pull", "--rebase"])
     } else {
@@ -684,6 +739,16 @@ fn looks_like_non_fast_forward(lower: &str) -> bool {
 }
 
 async fn push_impl(path: &Path) -> Result<GitOpResult, String> {
+    if let Some(op) = detect_operation(path).await {
+        return Ok(GitOpResult {
+            ok: false,
+            message: Some(format!(
+                "仓库正处于{}中断状态，请先解决冲突后再 Push",
+                operation_label(&op)
+            )),
+            ..Default::default()
+        });
+    }
     let branch_out = run_git(path, &sv(&["rev-parse", "--abbrev-ref", "HEAD"])).await?;
     let branch = branch_out.stdout.trim().to_string();
     if !branch_out.success || branch.is_empty() || branch == "HEAD" {
@@ -913,14 +978,21 @@ pub async fn git_checkout(root: String, target: String, remote: Option<bool>) ->
         sv(&["checkout", &target])
     };
     let out = run_git(path, &args).await?;
+    let mut message = if out.success {
+        format!("已切换到 {}", target)
+    } else {
+        "切换失败，请查看原始输出".to_string()
+    };
+    if out.success && !remote.unwrap_or(false) {
+        let head = run_git(path, &sv(&["rev-parse", "--abbrev-ref", "HEAD"])).await?;
+        if head.success && head.stdout.trim() == "HEAD" {
+            message = format!("已签出修订 {}（分离头指针）", target);
+        }
+    }
     Ok(GitOpResult {
         ok: out.success,
         output: combined(&out),
-        message: Some(if out.success {
-            format!("已切换到 {}", target)
-        } else {
-            "切换失败，请查看原始输出".to_string()
-        }),
+        message: Some(message),
         ..Default::default()
     })
 }
@@ -1366,6 +1438,13 @@ pub async fn git_log(
 
     let out = run_git(path, &args).await?;
     if !out.success {
+        let err = out.stderr.to_ascii_lowercase();
+        if err.contains("does not have any commits yet")
+            || err.contains("unknown revision")
+            || err.contains("does not exist")
+        {
+            return Ok(Vec::new());
+        }
         return Err(format!("git log 失败: {}", out.stderr.trim()));
     }
     let mut commits = Vec::new();
