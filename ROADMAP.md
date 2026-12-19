@@ -162,6 +162,7 @@ npm run version:check        # 校验版本一致（CI 使用）
 - [x] **Git 待提交面板「从资源管理器打开」（2026-12-19 补充，用户实测反馈）**：提交面板中右键文件行、目录行（按目录分组时）或空白处均提供「从资源管理器打开」；文件用 `explorer.exe /select,` 定位，已删除文件定位其所在目录，目录行/空白处直接打开对应目录（目录行打开该目录，空白处打开项目根目录）；复用 `open_in_explorer` 命令，`git-flow.mjs` 补 4 项断言
 - [x] **实测反馈三项修复（2026-12-19 补充）**：文件树 `Ctrl+C`/`Ctrl+V` 改为捕获阶段处理，编辑器聚焦且无选区时复制树选中项、不抢编辑器文本复制与粘贴；保存文件后主动刷新 Git 状态，`fs-changed` 工作区路径变更（即使 `git:false`）也触发 `scheduleGitRefresh`，待提交面板随保存自动刷新；`features.mjs` 补 3 项、`editor.mjs` 补 2 项断言。另注：本机 `release/` 最新安装包为 0.1.4，需重新打包或使用 v0.1.6+ 才能看到新菜单入口
   - 2026-12-19 真机复测沉淀：新增 `scripts/verify/real-app.mjs`，用独立 identifier 构建的 Release 程序 + 真实 Rust 后端 + 隔离隐藏桌面 + CDP 真实键鼠事件验证（`Ctrl+C` 复制/`Ctrl+V` 粘贴/自动保存后 Git 面板自动刷新/右键菜单），11/11 通过。根因核对：用户当时安装的 `D:\Balsa\balsa.exe` 为 v0.1.7（18:25 构建），而 Ctrl+C 与保存后刷新修复随 `49a9d0f` 进入 v0.1.8（18:41 构建），并非代码未生效
+  - 2026-12-19 用户反馈「已复制但去任意目录粘贴无效」根因：文件树复制此前只写入应用内内存剪贴板，未写入系统剪贴板。已新增 `copy_paths_to_clipboard` 命令（Windows 用 `CF_HDROP` 写入 UTF-16 路径列表，支持资源管理器/其他程序粘贴），复制时同时写入系统剪贴板；`system.rs` 加 `hdrop_encodes_header_and_wide_paths` 单测，`editor.mjs` 加系统剪贴板路径断言，`real-app.mjs` 用真实 PowerShell `Clipboard::GetFileDropList()` 验证真实剪贴板内容（12/12）
 
 ## Phase 0.7：最终 Git 专项 bug 测试与收尾（Phase 0.6 之后，本阶段收尾）
 

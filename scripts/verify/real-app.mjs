@@ -236,6 +236,22 @@ async function main() {
     check("选中目录后 Ctrl+V 粘贴生成 docs/a.ts", pasted && fs.readFileSync(path.join(repoDir, "docs", "a.ts"), "utf8").includes("export const a = 1"));
     const pasteToast = await cdp.evaluate(`document.body.innerText.includes('已粘贴为 docs/a.ts')`);
     check("粘贴成功提示（真实后端 copy_path）", pasteToast);
+    // The copy must also be on the real Windows clipboard as CF_HDROP so Explorer/other apps can paste it.
+    const clipCheck = spawnSync(
+      "powershell",
+      [
+        "-NoProfile",
+        "-Command",
+        "Add-Type -AssemblyName System.Windows.Forms; $d=[System.Windows.Forms.Clipboard]::GetFileDropList(); if($d){ $d -join '|' }",
+      ],
+      { encoding: "utf8", windowsHide: true },
+    );
+    const clipText = (clipCheck.stdout || "").trim();
+    check(
+      "复制写入真实 Windows 系统剪贴板（CF_HDROP）",
+      clipText.toLowerCase().replace(/\\/g, "/").endsWith("src/a.ts"),
+      clipText,
+    );
     check(
       "粘贴后文件树刷新显示 docs/a.ts",
       await cdp.waitFor(`!!document.querySelector('button[title="docs/a.ts"]')`, { timeoutMs: 8000, label: "docs/a.ts in tree" })

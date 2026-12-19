@@ -157,9 +157,131 @@ pub fn open_in_explorer(root: String, rel: String, is_dir: bool) -> Result<(), S
     open_explorer_path(&root, &rel, is_dir)
 }
 
+/// Build the DROPFILES payload for a CF_HDROP clipboard entry: a 20-byte header followed by
+/// UTF-16 paths terminated by NUL, and an extra NUL after the last path.
+#[cfg(windows)]
+fn build_hdrop(paths: &[String]) -> Vec<u8> {
+    const HEADER: usize = std::mem::size_of::<windows::Win32::UI::Shell::DROPFILES>();
+    let wide: usize = paths
+        .iter()
+        .map(|p| p.encode_utf16().count() + 1)
+        .sum::<usize>()
+        + 1;
+    let mut buf = vec![0u8; HEADER + wide * 2];
+    let header = windows::Win32::UI::Shell::DROPFILES {
+        pFiles: HEADER as u32,
+        pt: windows::Win32::Foundation::POINT { x: 0, y: 0 },
+        fNC: false.into(),
+        fWide: true.into(),
+    };
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            (&header as *const _ as *const u8),
+            buf.as_mut_ptr(),
+            HEADER,
+        );
+    }
+    let mut unit = HEADER / 2;
+    for p in paths {
+        for code in p.encode_utf16() {
+            let b = code.to_le_bytes();
+            buf[unit * 2] = b[0];
+            buf[unit * 2 + 1] = b[1];
+            unit += 1;
+        }
+        unit += 1; // NUL terminator
+    }
+    buf
+}
+
+#[cfg(windows)]
+fn copy_files_to_clipboard(paths: Vec<String>) -> Result<(), String> {
+    use windows::Win32::Foundation::{HANDLE, GlobalFree};
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    };
+    use windows::Win32::System::Memory::{
+        GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalLock, GlobalUnlock,
+    };
+    use windows::Win32::System::Ole::CF_HDROP;
+
+    if paths.is_empty() {
+        return Err("没有可复制的文件".into());
+    }
+    let data = build_hdrop(&paths);
+    let hmem = unsafe {
+        let h = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, data.len())
+            .map_err(|e| format!("分配剪贴板内存失败: {e}"))?;
+        let ptr = GlobalLock(h);
+        if ptr.is_null() {
+            let _ = GlobalFree(Some(h));
+            return Err("锁定剪贴板内存失败".into());
+        }
+        std::ptr::copy_nonoverlapping(data.as_ptr(), ptr as *mut u8, data.len());
+        let _ = GlobalUnlock(h);
+        h
+    };
+    let result = unsafe {
+        if let Err(e) = OpenClipboard(None) {
+            let _ = GlobalFree(Some(hmem));
+            return Err(format!("无法打开系统剪贴板: {e}"));
+        }
+        let r = (|| -> Result<(), String> {
+            EmptyClipboard().map_err(|e| format!("清空系统剪贴板失败: {e}"))?;
+            SetClipboardData(CF_HDROP.0 as u32, Some(HANDLE(hmem.0)))
+                .map_err(|e| format!("写入系统剪贴板失败: {e}"))?;
+            Ok(())
+        })();
+        let _ = CloseClipboard();
+        if r.is_err() {
+            let _ = GlobalFree(Some(hmem));
+        }
+        r
+    };
+    result
+}
+
+#[cfg(not(windows))]
+fn copy_files_to_clipboard(_paths: Vec<String>) -> Result<(), String> {
+    Err("当前系统不支持将文件写入剪贴板".into())
+}
+
+#[tauri::command]
+pub fn copy_paths_to_clipboard(root: String, rels: Vec<String>) -> Result<(), String> {
+    let mut abs_paths = Vec::with_capacity(rels.len());
+    for rel in rels {
+        let normalized = crate::util::normalize_rel(&rel);
+        let abs = crate::util::rel_to_abs(&root, &normalized);
+        if !abs.exists() {
+            return Err(format!("路径不存在: {}", abs.display()));
+        }
+        abs_paths.push(abs.to_string_lossy().to_string());
+    }
+    copy_files_to_clipboard(abs_paths)
+}
+
 #[cfg(test)]
 mod tests {
     use super::validate_url;
+
+    #[cfg(windows)]
+    #[test]
+    fn hdrop_encodes_header_and_wide_paths() {
+        use super::build_hdrop;
+        let data = build_hdrop(&["C:\\a.txt".to_string(), "D:\\b c.txt".to_string()]);
+        let header = std::mem::size_of::<windows::Win32::UI::Shell::DROPFILES>();
+        assert_eq!(data.len() % 2, 0);
+        assert!(data.len() > header);
+        // fWide (offset 16 within the packed header) must be 1.
+        assert_eq!(i32::from_le_bytes([data[16], data[17], data[18], data[19]]), 1);
+        let wide: Vec<u16> = data[header..]
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        let text = String::from_utf16_lossy(&wide);
+        let parts: Vec<&str> = text.trim_end_matches('\0').split('\0').collect();
+        assert_eq!(parts, vec!["C:\\a.txt", "D:\\b c.txt"]);
+    }
 
     #[test]
     fn accepts_http_urls() {

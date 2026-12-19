@@ -847,6 +847,7 @@ export class MockBackend {
     this.overrides = new Map();
     this.calls = [];
     this.clipboard = "";
+    this.clipboardFiles = null;
     this.webstorm = { opened: false, method: null, message: "未找到 WebStorm，请手动打开项目" };
     this.dialogResult = null;
     this.tscHandler = null;
@@ -1402,6 +1403,14 @@ export class MockBackend {
         }
         if (!fs.existsSync(target)) throw new Error(`路径不存在: ${target}`);
         this.explorer = { root: rootPath, rel: args.rel, isDir: !!args.isDir };
+        return null;
+      }
+      case "copy_paths_to_clipboard": {
+        const paths = (args.rels ?? []).map((rel) => path.join(args.root, String(rel).replace(/\//g, path.sep)));
+        for (const p of paths) {
+          if (!fs.existsSync(p)) throw new Error(`路径不存在: ${p}`);
+        }
+        this.clipboardFiles = paths;
         return null;
       }
       case "sync_jump_list":

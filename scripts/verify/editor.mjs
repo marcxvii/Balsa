@@ -122,6 +122,13 @@ async function main() {
     await page.locator('button:has-text("复制")').click();
     await waitIdle(page, 300);
     r.check("复制文件给出提示", (await page.locator(".fixed.bottom-9").innerText()).includes("已复制 renamed2.ts"));
+    r.check(
+      "复制同步写入系统剪贴板（CF_HDROP 路径）",
+      Array.isArray(backend.clipboardFiles) &&
+        backend.clipboardFiles.length === 1 &&
+        backend.clipboardFiles[0].replace(/\\/g, "/").endsWith("src/renamed2.ts"),
+      JSON.stringify(backend.clipboardFiles),
+    );
     // paste into src (same name exists -> numbered copy)
     await page.locator('button[title="src"]').click({ button: "right" });
     await waitIdle(page, 200);

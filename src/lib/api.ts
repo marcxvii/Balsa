@@ -133,6 +133,8 @@ export const api = {
   openExternalUrl: (url: string) => invoke<void>("open_external_url", { url }),
   openInExplorer: (root: string, rel: string, isDir: boolean) =>
     invoke<void>("open_in_explorer", { root, rel, isDir }),
+  copyPathsToClipboard: (root: string, rels: string[]) =>
+    invoke<void>("copy_paths_to_clipboard", { root, rels }),
 
   syncJumpList: (projects: string[]) => invoke<void>("sync_jump_list", { projects }),
 

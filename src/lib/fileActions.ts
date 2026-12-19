@@ -521,8 +521,18 @@ export async function pasteTreePath(targetDir: string): Promise<boolean> {
 }
 
 export async function copyTreePath(rel: string, isDir: boolean): Promise<boolean> {
+  const s = getState();
+  const root = s.projectRoot;
   setTreeClipboard({ path: rel, isDir });
-  getState().toast(`已复制 ${basename(rel)}，可在目标文件夹中粘贴`, "info");
+  if (root) {
+    try {
+      await api.copyPathsToClipboard(root, [rel]);
+    } catch (e) {
+      getState().toast(`写入系统剪贴板失败: ${e}`, "error");
+      return false;
+    }
+  }
+  getState().toast(`已复制 ${basename(rel)}，可在目标文件夹或资源管理器中粘贴`, "info");
   return true;
 }
 
