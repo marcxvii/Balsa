@@ -7,9 +7,10 @@ import {
   deleteTreePath,
   dirname,
   getTreeClipboard,
+  hasSystemClipboardFiles,
   normalizePath,
   openFile,
-  pasteTreePath,
+  pasteFromSystemClipboard,
   refreshTree,
   renameTreePath,
 } from "../lib/fileActions";
@@ -317,6 +318,11 @@ export function FileTree() {
   const [inline, setInline] = useState<InlineState | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; entry: DirEntryInfo | null } | null>(null);
   const [selected, setSelected] = useState<{ path: string; isDir: boolean } | null>(null);
+  const [systemClipboard, setSystemClipboard] = useState(false);
+  const refreshClipboardState = async () => {
+    const has = await hasSystemClipboardFiles();
+    setSystemClipboard(has);
+  };
   const selectedPath = selected?.path ?? null;
   const selectPath = (path: string, isDir = false) => setSelected({ path, isDir });
 
@@ -415,6 +421,7 @@ export function FileTree() {
     openMenu: (e, entry) => {
       setCtxMenu({ x: e.clientX, y: e.clientY, entry });
       if (entry) selectPath(entry.path, entry.is_dir);
+      void refreshClipboardState();
     },
     selectPath,
   };
@@ -423,7 +430,7 @@ export function FileTree() {
   const rootInline = inline && inline.kind !== "rename" && inline.parentDir === "" ? inline : null;
   const menuEntry = ctxMenu?.entry ?? null;
   const menuDir = menuEntry ? (menuEntry.is_dir ? menuEntry.path : dirname(menuEntry.path)) : "";
-  const clip = getTreeClipboard();
+  const canPaste = !!getTreeClipboard() || systemClipboard;
 
   const pasteInto = async (parentDir: string) => {
     setCtxMenu(null);
@@ -441,7 +448,7 @@ export function FileTree() {
         // paste will surface a clearer error if the target is gone
       }
     }
-    await pasteTreePath(parentDir);
+    await pasteFromSystemClipboard(parentDir);
   };
 
   const selectedRef = useRef<{ path: string; isDir: boolean } | null>(null);
@@ -462,7 +469,7 @@ export function FileTree() {
         e.preventDefault();
         e.stopPropagation();
         void copyTreePath(sel.path, sel.isDir);
-      } else if (key === "v" && getTreeClipboard()) {
+      } else if (key === "v") {
         if (inEditableEditor) return;
         e.preventDefault();
         e.stopPropagation();
@@ -570,7 +577,7 @@ export function FileTree() {
                 </button>
                 <button
                   className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-hover disabled:cursor-not-allowed disabled:opacity-45"
-                  disabled={!clip}
+                  disabled={!canPaste}
                   onClick={() => void pasteInto(menuEntry.is_dir ? menuEntry.path : dirname(menuEntry.path))}
                 >
                   <ClipboardPaste size={13} />
@@ -629,7 +636,7 @@ export function FileTree() {
                 <div className="my-1 border-t border-border" />
                 <button
                   className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-hover disabled:cursor-not-allowed disabled:opacity-45"
-                  disabled={!clip}
+                  disabled={!canPaste}
                   onClick={() => void pasteInto("")}
                 >
                   <ClipboardPaste size={13} />

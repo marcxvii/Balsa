@@ -376,6 +376,58 @@ pub async fn copy_path(root: String, src_rel: String, dest_rel: String) -> Resul
         .map_err(|e| format!("copy_path 任务失败: {}", e))?
 }
 
+#[derive(Serialize, Clone, Debug)]
+pub struct CopyAbsResult {
+    pub path: String,
+    pub is_dir: bool,
+}
+
+/// Copy a file or directory from an absolute path outside (or inside) the project into dest_rel.
+#[tauri::command]
+pub async fn copy_abs_path(root: String, src_abs: String, dest_rel: String) -> Result<CopyAbsResult, String> {
+    tokio::task::spawn_blocking(move || copy_abs_path_impl(&root, &src_abs, &dest_rel))
+        .await
+        .map_err(|e| format!("copy_abs_path 任务失败: {}", e))?
+}
+
+fn copy_abs_path_impl(root: &str, src_abs: &str, dest_rel: &str) -> Result<CopyAbsResult, String> {
+    let src = Path::new(src_abs);
+    if !src.is_absolute() {
+        return Err(format!("不是有效的绝对路径: {}", src_abs));
+    }
+    let dest_rel = validate_rel(dest_rel)?;
+    let to = rel_to_abs(root, &dest_rel);
+    let meta = fs::symlink_metadata(src).map_err(|e| format!("无法访问 {}: {}", src_abs, e))?;
+    if to.exists() {
+        return Err(format!("目标 {} 已存在", dest_rel));
+    }
+    let is_dir = meta.is_dir() && !meta.file_type().is_symlink();
+    let src_canon = fs::canonicalize(src).map_err(|e| format!("无法访问 {}: {}", src_abs, e))?;
+    let root_canon = fs::canonicalize(root).map_err(|e| format!("无法访问项目目录: {}", e))?;
+    if is_dir && src_canon.starts_with(&root_canon) {
+        let dest_abs = rel_to_abs(root, &dest_rel);
+        // Compare canonicalized ancestor chain without requiring dest to exist yet.
+        let parent = dest_abs.parent().unwrap_or(Path::new(root));
+        let dest_canon = match fs::canonicalize(parent) {
+            Ok(p) => p.join(dest_abs.file_name().unwrap_or_default()),
+            Err(_) => dest_abs.clone(),
+        };
+        if dest_canon.starts_with(&src_canon) {
+            return Err("不能把目录复制到它自身内部".to_string());
+        }
+    }
+    ensure_parent_dir(&to, &dest_rel)?;
+    if is_dir {
+        copy_dir_recursive(src, &to)?;
+    } else {
+        fs::copy(src, &to).map_err(|e| format!("复制 {} 失败: {}", src_abs, e))?;
+    }
+    Ok(CopyAbsResult {
+        path: dest_rel,
+        is_dir,
+    })
+}
+
 fn copy_path_impl(root: &str, src_rel: &str, dest_rel: &str) -> Result<String, String> {
     let src_rel = validate_rel(src_rel)?;
     let dest_rel = validate_rel(dest_rel)?;
@@ -683,5 +735,42 @@ mod tests {
         assert!(copy_path_impl(&root, "src/a.ts", "backup/src/a.ts").is_err());
         assert!(copy_path_impl(&root, "missing.ts", "x.ts").is_err());
         assert!(copy_path_impl(&root, "src", ".git/x").is_err());
+    }
+
+    #[test]
+    fn copy_abs_path_imports_external_file_and_dir() {
+        let td = TempDir::new("copyabs");
+        let root = td.root();
+        let outside = td.0.parent().unwrap().join(format!("balsa-copyabs-ext-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&outside);
+        fs::create_dir_all(outside.join("pkg").join("nested")).unwrap();
+        fs::write(outside.join("ext.txt"), "external").unwrap();
+        fs::write(outside.join("pkg").join("a.ts"), "a").unwrap();
+        fs::write(outside.join("pkg").join("nested").join("b.ts"), "b").unwrap();
+
+        assert_eq!(
+            copy_abs_path_impl(&root, outside.join("ext.txt").to_str().unwrap(), "ext.txt").unwrap().path,
+            "ext.txt"
+        );
+        assert_eq!(fs::read_to_string(td.0.join("ext.txt")).unwrap(), "external");
+
+        let dir_res = copy_abs_path_impl(
+            &root,
+            outside.join("pkg").to_str().unwrap(),
+            "imported/sub/pkg",
+        );
+        assert!(dir_res.is_err()); // parent directory missing must still fail cleanly
+        fs::create_dir(td.0.join("imported")).unwrap();
+        let dir_res = copy_abs_path_impl(&root, outside.join("pkg").to_str().unwrap(), "imported/pkg").unwrap();
+        assert_eq!(dir_res.path, "imported/pkg");
+        assert!(dir_res.is_dir);
+        assert_eq!(fs::read_to_string(td.0.join("imported").join("pkg").join("nested").join("b.ts")).unwrap(), "b");
+
+        assert!(copy_abs_path_impl(&root, outside.join("ext.txt").to_str().unwrap(), "ext.txt").is_err());
+        assert!(copy_abs_path_impl(&root, "relative.txt", "r.txt").is_err());
+        assert!(copy_abs_path_impl(&root, outside.join("missing").to_str().unwrap(), "imported/missing").is_err());
+        // Copying an in-project directory into its own subdirectory is rejected.
+        assert!(copy_abs_path_impl(&root, td.0.join("imported").join("pkg").to_str().unwrap(), "imported/pkg/inner").is_err());
+        let _ = fs::remove_dir_all(&outside);
     }
 }

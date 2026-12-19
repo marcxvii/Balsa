@@ -478,15 +478,26 @@ function copyName(name: string, isDir: boolean, index: number): string {
   return `${name.slice(0, dot)}${suffix}${name.slice(dot)}`;
 }
 
-async function resolveCopyDestination(root: string, targetRel: string, name: string, isDir: boolean): Promise<string> {
+async function resolveCopyDestination(
+  root: string,
+  targetRel: string,
+  name: string,
+  isDir: boolean,
+  takenNames?: Set<string>,
+): Promise<string> {
   const dir = targetRel;
-  let entries: DirEntryInfo[];
-  try {
-    entries = await api.listDir(root, dir);
-  } catch {
-    entries = [];
+  let taken: Set<string>;
+  if (takenNames) {
+    taken = new Set(takenNames);
+  } else {
+    let entries: DirEntryInfo[];
+    try {
+      entries = await api.listDir(root, dir);
+    } catch {
+      entries = [];
+    }
+    taken = new Set(entries.map((e) => e.name.toLowerCase()));
   }
-  const taken = new Set(entries.map((e) => e.name.toLowerCase()));
   const joinRel = (n: string) => (dir ? `${dir}/${n}` : n);
   let candidate = joinRel(name);
   if (!taken.has(name.toLowerCase())) return candidate;
@@ -517,6 +528,75 @@ export async function pasteTreePath(targetDir: string): Promise<boolean> {
   if (getState().projectRoot !== root) return false;
   await refreshTree();
   getState().toast(`已粘贴为 ${dest}`, "success");
+  return true;
+}
+
+/** Returns true when the system clipboard currently holds file/folder paths (CF_HDROP). */
+export async function hasSystemClipboardFiles(): Promise<boolean> {
+  try {
+    const paths = await api.readClipboardFiles();
+    return paths.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+/** Paste whatever file/folder paths are on the system clipboard into targetDir. */
+export async function pasteFromSystemClipboard(targetDir: string): Promise<boolean> {
+  const s = getState();
+  const root = s.projectRoot;
+  if (!root) return false;
+  let paths: string[];
+  try {
+    paths = await api.readClipboardFiles();
+  } catch (e) {
+    getState().toast(`读取系统剪贴板失败: ${e}`, "error");
+    return false;
+  }
+  if (paths.length === 0) {
+    // No CF_HDROP: fall back to the in-app tree clipboard if it exists.
+    if (treeClipboard) return pasteTreePath(targetDir);
+    return false;
+  }
+  let taken: Set<string> | null = null;
+  const pasted: string[] = [];
+  for (const srcAbs of paths) {
+    const name = basename(srcAbs);
+    if (!taken) {
+      try {
+        const entries = await api.listDir(root, targetDir);
+        taken = new Set(entries.map((e) => e.name.toLowerCase()));
+      } catch {
+        taken = new Set();
+      }
+    }
+    let dest: string;
+    try {
+      dest = await resolveCopyDestination(root, targetDir, name, false, taken);
+      try {
+        const res = await api.copyAbsPath(root, srcAbs, dest);
+        dest = res.path;
+      } catch (e) {
+        // A colliding directory whose name contains a dot gets a different copy suffix.
+        const dirDest = await resolveCopyDestination(root, targetDir, name, true, taken);
+        if (dirDest === dest || !String(e).includes("已存在")) throw e;
+        const res = await api.copyAbsPath(root, srcAbs, dirDest);
+        dest = res.path;
+      }
+    } catch (e) {
+      if (pasted.length > 0) await refreshTree();
+      getState().toast(String(e), "error");
+      return false;
+    }
+    taken.add(basename(dest).toLowerCase());
+    pasted.push(dest);
+  }
+  if (getState().projectRoot !== root) return false;
+  await refreshTree();
+  getState().toast(
+    pasted.length === 1 ? `已粘贴为 ${pasted[0]}` : `已粘贴 ${pasted.length} 项到 ${targetDir || "项目根目录"}`,
+    "success",
+  );
   return true;
 }
 

@@ -244,10 +244,60 @@ async function main() {
     await page.locator(".cm-content").click();
     await page.keyboard.press("Control+End");
     await page.keyboard.type("\nexport const d = 4;");
+    // Ctrl+Z undo then Ctrl+Shift+Z redo must work in the editor
+    const beforeUndo = await page.locator(".cm-content").innerText();
+    await page.keyboard.press("Control+z");
+    await waitIdle(page, 250);
+    const afterUndo = await page.locator(".cm-content").innerText();
+    await page.keyboard.press("Control+Shift+z");
+    await waitIdle(page, 250);
+    const afterRedo = await page.locator(".cm-content").innerText();
+    r.check("编辑器 Ctrl+Z 撤销生效", beforeUndo.includes("export const d = 4;") && !afterUndo.includes("export const d = 4;"));
+    r.check("编辑器 Ctrl+Shift+Z 重做恢复已撤销内容", afterRedo.includes("export const d = 4;"));
     await page.keyboard.press("Control+s");
     await waitForText(page, "已保存 main.ts", 8000);
     await waitIdle(page, 500);
     r.check("编辑后 Ctrl+S 保存落盘", fs.readFileSync(path.join(root, "src/main.ts"), "utf8").includes("export const d = 4;"));
+
+    // --- external clipboard paste into file tree (system clipboard holds paths outside the project) ---
+    const outsideDir = path.join(workDir, "external");
+    fs.mkdirSync(path.join(outsideDir, "ext-folder", "nested"), { recursive: true });
+    fs.writeFileSync(path.join(outsideDir, "ext-file.ts"), "export const ext = 1;\n");
+    fs.writeFileSync(path.join(outsideDir, "ext-folder", "nested", "deep.ts"), "export const deep = 2;\n");
+    backend.clipboardFiles = [path.join(outsideDir, "ext-file.ts"), path.join(outsideDir, "ext-folder")];
+    await page.locator('button[title="src"]').click({ button: "right" });
+    await waitIdle(page, 350);
+    r.check("系统剪贴板有文件时粘贴按钮可用", !(await page.locator('button:has-text("粘贴")').isDisabled()));
+    await page.locator('button:has-text("粘贴")').click();
+    await waitIdle(page, 900);
+    r.check(
+      "粘贴系统剪贴板中的外部文件与文件夹到项目",
+      fs.existsSync(path.join(root, "src", "ext-file.ts")) &&
+        fs.existsSync(path.join(root, "src", "ext-folder", "nested", "deep.ts")) &&
+        fs.readFileSync(path.join(root, "src", "ext-file.ts"), "utf8").includes("export const ext = 1;"),
+    );
+    // paste again into same dir -> duplicates with copy suffix
+    await page.locator('button[title="src"]').click({ button: "right" });
+    await waitIdle(page, 350);
+    await page.locator('button:has-text("粘贴")').click();
+    await waitIdle(page, 900);
+    r.check(
+      "外部同名文件重复粘贴追加副本序号",
+      fs.existsSync(path.join(root, "src", "ext-file (副本).ts")) && fs.existsSync(path.join(root, "src", "ext-folder (副本)")),
+    );
+    // Ctrl+V with external clipboard when tree area focused (not editor): select docs then paste
+    backend.clipboardFiles = [path.join(outsideDir, "ext-folder")];
+    await page.locator('button[title="docs"]').click({ button: "right" });
+    await page.locator(".fixed.inset-0.z-40").click({ position: { x: 5, y: 5 } });
+    await waitIdle(page, 250);
+    await page.keyboard.press("Control+v");
+    await waitIdle(page, 900);
+    r.check("Ctrl+V 粘贴外部文件夹到选中目录", fs.existsSync(path.join(root, "docs", "ext-folder", "nested", "deep.ts")));
+    // pasteInto expanded docs; collapse it again so the later Markdown section sees it closed
+    await page.locator('button[title="docs"]').click();
+    await waitIdle(page, 300);
+    // restore clipboard to empty content (no CF_HDROP) so later tree tests see disabled paste
+    backend.clipboardFiles = null;
 
     // --- auto save ---
     await page.locator(".cm-content").click();

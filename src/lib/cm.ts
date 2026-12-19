@@ -8,6 +8,7 @@ import {
   indentWithTab,
   moveLineDown,
   moveLineUp,
+  redo,
   toggleBlockComment,
   toggleComment,
 } from "@codemirror/commands";
@@ -519,6 +520,8 @@ export function createFileState(opts: {
         ...fileSearchKeymap,
         ...defaultKeymap,
         ...historyKeymap,
+        { key: "Mod-Shift-z", run: editableOnly(redo), preventDefault: true },
+        { key: "Ctrl-y", run: editableOnly(redo), preventDefault: true },
         indentWithTab,
       ]),
       large ? [] : languageForPath(opts.path),

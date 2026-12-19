@@ -37,6 +37,8 @@ export const api = {
   deletePath: (root: string, rel: string) => invoke<void>("delete_path", { root, rel }),
   copyPath: (root: string, srcRel: string, destRel: string) =>
     invoke<string>("copy_path", { root, srcRel, destRel }),
+  copyAbsPath: (root: string, srcAbs: string, destRel: string) =>
+    invoke<{ path: string; is_dir: boolean }>("copy_abs_path", { root, srcAbs, destRel }),
   listFiles: (root: string) => invoke<string[]>("list_files", { root }),
   searchText: (
     root: string,
@@ -135,6 +137,7 @@ export const api = {
     invoke<void>("open_in_explorer", { root, rel, isDir }),
   copyPathsToClipboard: (root: string, rels: string[]) =>
     invoke<void>("copy_paths_to_clipboard", { root, rels }),
+  readClipboardFiles: () => invoke<string[]>("read_clipboard_files"),
 
   syncJumpList: (projects: string[]) => invoke<void>("sync_jump_list", { projects }),
 

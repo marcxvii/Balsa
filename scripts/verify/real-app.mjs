@@ -225,6 +225,8 @@ async function main() {
     await realClick(`document.querySelector('button[title="docs"]')`);
     await sleep(300);
     await keyCombo(2, "v", "KeyV", 86);
+    await sleep(700);
+    const pasteToastNow = await cdp.evaluate(`(document.querySelector('.fixed.bottom-9') || {}).innerText || ''`);
     let pasted = false;
     for (let i = 0; i < 40; i++) {
       if (fs.existsSync(path.join(repoDir, "docs", "a.ts"))) {
@@ -233,10 +235,11 @@ async function main() {
       }
       await sleep(150);
     }
-    check("选中目录后 Ctrl+V 粘贴生成 docs/a.ts", pasted && fs.readFileSync(path.join(repoDir, "docs", "a.ts"), "utf8").includes("export const a = 1"));
+    check("选中目录后 Ctrl+V 粘贴生成 docs/a.ts", pasted && fs.readFileSync(path.join(repoDir, "docs", "a.ts"), "utf8").includes("export const a = 1"), pasteToastNow);
     const pasteToast = await cdp.evaluate(`document.body.innerText.includes('已粘贴为 docs/a.ts')`);
     check("粘贴成功提示（真实后端 copy_path）", pasteToast);
     // The copy must also be on the real Windows clipboard as CF_HDROP so Explorer/other apps can paste it.
+    // (Read it before 1b overwrites the clipboard with external files.)
     const clipCheck = spawnSync(
       "powershell",
       [
@@ -252,16 +255,70 @@ async function main() {
       clipText.toLowerCase().replace(/\\/g, "/").endsWith("src/a.ts"),
       clipText,
     );
+    // docs was expanded by pasteInto already; only click it if docs/a.ts is not visible yet.
+    if (!(await cdp.evaluate(`!!document.querySelector('button[title="docs/a.ts"]')`))) {
+      await realClick(`document.querySelector('button[title="docs"]')`);
+      await sleep(300);
+    }
     check(
       "粘贴后文件树刷新显示 docs/a.ts",
       await cdp.waitFor(`!!document.querySelector('button[title="docs/a.ts"]')`, { timeoutMs: 8000, label: "docs/a.ts in tree" })
         .then(() => true)
         .catch(() => false),
     );
+    if (await cdp.evaluate(`!!document.querySelector('button[title="docs/a.ts"]')`)) {
+      await realClick(`document.querySelector('button[title="docs"]')`);
+      await sleep(300);
+    }
+    // ---------- 1b) paste external file/folder from the real Windows clipboard ----------
+    const extDir = path.join(os.tmpdir(), `balsa-real-ext-${process.pid}-${Date.now()}`);
+    fs.mkdirSync(path.join(extDir, "ext-pkg", "nested"), { recursive: true });
+    fs.writeFileSync(path.join(extDir, "ext-note.ts"), "export const ext = 1;\n");
+    fs.writeFileSync(path.join(extDir, "ext-pkg", "nested", "deep.ts"), "export const deep = 2;\n");
+    spawnSync(
+      "powershell",
+      [
+        "-NoProfile",
+        "-Command",
+        `Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Clipboard]::SetFileDropList([System.Collections.Specialized.StringCollection]@('${path.join(extDir, "ext-note.ts")}','${path.join(extDir, "ext-pkg")}'))`,
+      ],
+      { encoding: "utf8", windowsHide: true },
+    );
+    await realClick(`document.querySelector('button[title="src"]')`, "right");
+    await sleep(500);
+    const pasteEnabled = await cdp.evaluate(`(() => {
+      const btns = Array.from(document.querySelectorAll('button')).filter((b) => (b.textContent || '').includes('粘贴'));
+      return btns.length > 0 && btns.every((b) => !b.disabled);
+    })()`);
+    check("系统剪贴板有外部文件时右键粘贴可用", pasteEnabled);
+    await realClick(`Array.from(document.querySelectorAll('button')).find((b) => (b.textContent || '').includes('粘贴'))`);
+    let externalPasted = false;
+    for (let i = 0; i < 40; i++) {
+      if (
+        fs.existsSync(path.join(repoDir, "src", "ext-note.ts")) &&
+        fs.existsSync(path.join(repoDir, "src", "ext-pkg", "nested", "deep.ts"))
+      ) {
+        externalPasted = true;
+        break;
+      }
+      await sleep(150);
+    }
+    check(
+      "粘贴系统剪贴板外部文件与文件夹（真实 copy_abs_path）",
+      externalPasted &&
+        fs.readFileSync(path.join(repoDir, "src", "ext-note.ts"), "utf8").includes("export const ext = 1;") &&
+        fs.readFileSync(path.join(repoDir, "src", "ext-pkg", "nested", "deep.ts"), "utf8").includes("export const deep = 2;"),
+    );
+    // clean up the untracked files so the git panel check below starts from a clean tree
+    fs.rmSync(path.join(repoDir, "src", "ext-note.ts"), { force: true });
+    fs.rmSync(path.join(repoDir, "src", "ext-pkg"), { recursive: true, force: true });
+    fs.rmSync(extDir, { recursive: true, force: true });
+    fs.rmSync(path.join(repoDir, "docs", "a.ts"), { force: true });
+    await realClick(`document.querySelector('button[title="刷新文件树"]')`);
+    await sleep(400);
 
     // ---------- 2) git commit panel auto refresh after editing + saving ----------
-    // Remove the pasted untracked file so the working tree starts clean for this check.
-    fs.rmSync(path.join(repoDir, "docs", "a.ts"));
+    // docs/a.ts was already removed in the cleanup above; make sure the working tree starts clean.
     await realClick(`document.querySelector('button[title^="提交 (Alt+2)"]')`);
     await cdp.waitFor(`document.body.innerText.includes('没有待提交的更改')`, { timeoutMs: 15000, label: "git clean" });
     check("打开 Git 待提交面板初始显示干净", true);
@@ -283,6 +340,16 @@ async function main() {
       await sleep(200);
     }
     check("编辑后自动保存落盘", savedOnDisk);
+
+    // Undo / redo via real key events: Ctrl+Z then Ctrl+Shift+Z restores the edit.
+    await keyCombo(2, "z", "KeyZ", 90);
+    await sleep(300);
+    const undone = await cdp.evaluate(`!document.querySelector('.cm-content').innerText.includes('edited = true')`);
+    check("编辑器 Ctrl+Z 真实键撤销", undone);
+    await keyCombo(2 | 8, "Z", "KeyZ", 90);
+    await sleep(300);
+    const redone = await cdp.evaluate(`document.querySelector('.cm-content').innerText.includes('edited = true')`);
+    check("编辑器 Ctrl+Shift+Z 真实键重做", redone);
 
     let gitRefreshed = false;
     for (let i = 0; i < 50; i++) {

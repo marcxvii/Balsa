@@ -246,6 +246,60 @@ fn copy_files_to_clipboard(_paths: Vec<String>) -> Result<(), String> {
     Err("当前系统不支持将文件写入剪贴板".into())
 }
 
+#[cfg(windows)]
+fn read_files_from_clipboard() -> Result<Vec<String>, String> {
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+    };
+    use windows::Win32::System::Ole::CF_HDROP;
+    use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
+
+    unsafe {
+        if IsClipboardFormatAvailable(CF_HDROP.0 as u32).is_err() {
+            return Ok(Vec::new());
+        }
+        OpenClipboard(None).map_err(|e| format!("无法打开系统剪贴板: {e}"))?;
+        let result = (|| -> Result<Vec<String>, String> {
+            let handle = GetClipboardData(CF_HDROP.0 as u32)
+                .map_err(|e| format!("读取系统剪贴板失败: {e}"))?;
+            let hdrop = HDROP(handle.0);
+            let count = DragQueryFileW(hdrop, u32::MAX, None);
+            if count == 0 {
+                return Ok(Vec::new());
+            }
+            let mut out = Vec::with_capacity(count as usize);
+            for i in 0..count {
+                let len = DragQueryFileW(hdrop, i, None) as usize;
+                if len == 0 {
+                    continue;
+                }
+                let mut buf = vec![0u16; len + 1];
+                let copied = DragQueryFileW(hdrop, i, Some(&mut buf));
+                if copied == 0 {
+                    continue;
+                }
+                out.push(String::from_utf16_lossy(&buf[..copied as usize]));
+            }
+            Ok(out)
+        })();
+        let _ = CloseClipboard();
+        result
+    }
+}
+
+#[cfg(not(windows))]
+fn read_files_from_clipboard() -> Result<Vec<String>, String> {
+    Ok(Vec::new())
+}
+
+/// Read absolute paths of files/folders currently on the system clipboard (CF_HDROP).
+#[tauri::command]
+pub async fn read_clipboard_files() -> Result<Vec<String>, String> {
+    tokio::task::spawn_blocking(read_files_from_clipboard)
+        .await
+        .map_err(|e| format!("read_clipboard_files 任务失败: {}", e))?
+}
+
 #[tauri::command]
 pub fn copy_paths_to_clipboard(root: String, rels: Vec<String>) -> Result<(), String> {
     let mut abs_paths = Vec::with_capacity(rels.len());

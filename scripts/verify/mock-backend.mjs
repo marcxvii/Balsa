@@ -1413,6 +1413,23 @@ export class MockBackend {
         this.clipboardFiles = paths;
         return null;
       }
+      case "copy_abs_path": {
+        const src = String(args.srcAbs ?? "");
+        const dest = validateRel(args.destRel);
+        if (!path.isAbsolute(src)) throw new Error(`不是有效的绝对路径: ${src}`);
+        if (!fs.existsSync(src)) throw new Error(`无法访问 ${src}`);
+        const absTo = relToAbs(args.root, dest);
+        if (fs.existsSync(absTo)) throw new Error(`目标 ${dest} 已存在`);
+        if (!fs.existsSync(path.dirname(absTo))) throw new Error(`上级目录不存在: ${dest}`);
+        const isDir = fs.statSync(src).isDirectory();
+        if (isDir && path.resolve(absTo).toLowerCase().startsWith(path.resolve(src).toLowerCase() + path.sep)) {
+          throw new Error("不能把目录复制到它自身内部");
+        }
+        fs.cpSync(src, absTo, { recursive: isDir, errorOnExist: true, force: false });
+        return { path: dest, is_dir: isDir };
+      }
+      case "read_clipboard_files":
+        return Array.isArray(this.clipboardFiles) ? [...this.clipboardFiles] : [];
       case "sync_jump_list":
       case "register_window_project":
       case "unregister_window_project":
