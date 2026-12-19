@@ -1,4 +1,3 @@
-#[cfg(not(windows))]
 use std::process::Command;
 
 fn validate_url(url: &str) -> Result<&str, String> {
@@ -75,6 +74,87 @@ fn open_url(url: &str) -> Result<(), String> {
         .spawn()
         .map(|_| ())
         .map_err(|e| format!("无法打开外部链接: {e}"))
+}
+
+#[cfg(windows)]
+fn open_explorer_path(root: &str, rel: &str, is_dir: bool) -> Result<(), String> {
+    let root_path = std::path::Path::new(root);
+    if !root_path.is_dir() {
+        return Err(format!("项目目录不存在: {}", root));
+    }
+    let root_canon = std::fs::canonicalize(root_path)
+        .map(|p| crate::util::strip_verbatim_prefix(p).to_string_lossy().to_string())
+        .map_err(|e| format!("无法定位项目目录 {}: {}", root, e))?;
+    let normalized = crate::util::normalize_rel(rel);
+    let target = crate::util::rel_to_abs(&root_canon, &normalized);
+    if !target.exists() {
+        return Err(format!("路径不存在: {}", target.display()));
+    }
+    let target_text = target.to_string_lossy().to_string();
+    let dir = if is_dir || target.is_dir() {
+        target_text.clone()
+    } else {
+        target.parent().map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|| root_canon.clone())
+    };
+    let mut cmd = Command::new("explorer.exe");
+    if target.is_dir() {
+        cmd.arg(&target_text);
+    } else {
+        cmd.arg(format!("/select,{}", target_text));
+    }
+    cmd.current_dir(&dir);
+    crate::util::hide_console(&mut cmd);
+    cmd.spawn()
+        .map(|_| ())
+        .map_err(|e| format!("无法在资源管理器中打开: {e}"))
+}
+
+#[cfg(target_os = "macos")]
+fn open_explorer_path(root: &str, rel: &str, is_dir: bool) -> Result<(), String> {
+    let root_path = std::path::Path::new(root);
+    if !root_path.is_dir() {
+        return Err(format!("项目目录不存在: {}", root));
+    }
+    let target = crate::util::rel_to_abs(root, rel);
+    if !target.exists() {
+        return Err(format!("路径不存在: {}", target.display()));
+    }
+    let mut cmd = Command::new("open");
+    if is_dir || target.is_dir() {
+        cmd.arg(&target);
+    } else {
+        cmd.arg("-R").arg(&target);
+    }
+    cmd.spawn()
+        .map(|_| ())
+        .map_err(|e| format!("无法在文件管理器中打开: {e}"))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn open_explorer_path(root: &str, rel: &str, is_dir: bool) -> Result<(), String> {
+    let root_path = std::path::Path::new(root);
+    if !root_path.is_dir() {
+        return Err(format!("项目目录不存在: {}", root));
+    }
+    let target = crate::util::rel_to_abs(root, rel);
+    if !target.exists() {
+        return Err(format!("路径不存在: {}", target.display()));
+    }
+    let open_target = if is_dir || target.is_dir() {
+        target
+    } else {
+        target.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| root_path.to_path_buf())
+    };
+    Command::new("xdg-open")
+        .arg(open_target)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("无法在文件管理器中打开: {e}"))
+}
+
+#[tauri::command]
+pub fn open_in_explorer(root: String, rel: String, is_dir: bool) -> Result<(), String> {
+    open_explorer_path(&root, &rel, is_dir)
 }
 
 #[cfg(test)]

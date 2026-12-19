@@ -1,6 +1,7 @@
 import DOMPurify from "dompurify";
 import { marked, Renderer, type Token, type Tokens } from "marked";
-import { useEffect, useMemo, useRef, type MouseEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { ChevronDown, ChevronUp, X } from "lucide-react";
 import { dirname, openFile } from "../lib/fileActions";
 import { getState } from "../lib/store";
 
@@ -85,10 +86,134 @@ function scrollToAnchor(root: HTMLElement, rawId: string) {
   el?.scrollIntoView({ block: "start" });
 }
 
+const FIND_HIGHLIGHT = "md-find";
+const FIND_CURRENT_HIGHLIGHT = "md-find-current";
+
+function collectTextNodes(root: HTMLElement): Text[] {
+  const out: Text[] = [];
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  let node = walker.nextNode();
+  while (node) {
+    const text = node as Text;
+    const parent = text.parentElement;
+    if (text.data && !parent?.closest(".md-anchor")) out.push(text);
+    node = walker.nextNode();
+  }
+  return out;
+}
+
+function collectMatches(root: HTMLElement, query: string, caseSensitive: boolean): Range[] {
+  const needle = caseSensitive ? query : query.toLowerCase();
+  if (!needle) return [];
+  const ranges: Range[] = [];
+  for (const text of collectTextNodes(root)) {
+    const hay = caseSensitive ? text.data : text.data.toLowerCase();
+    let from = 0;
+    for (;;) {
+      const idx = hay.indexOf(needle, from);
+      if (idx === -1) break;
+      const range = document.createRange();
+      range.setStart(text, idx);
+      range.setEnd(text, idx + needle.length);
+      ranges.push(range);
+      from = idx + needle.length;
+    }
+  }
+  return ranges;
+}
+
+function applyFindHighlights(matches: Range[], active: Range | null) {
+  if (typeof CSS === "undefined" || !("highlights" in CSS)) return;
+  try {
+    if (matches.length === 0) {
+      CSS.highlights.delete(FIND_HIGHLIGHT);
+      CSS.highlights.delete(FIND_CURRENT_HIGHLIGHT);
+    } else {
+      CSS.highlights.set(FIND_HIGHLIGHT, new Highlight(...matches));
+      if (active) CSS.highlights.set(FIND_CURRENT_HIGHLIGHT, new Highlight(active));
+      else CSS.highlights.delete(FIND_CURRENT_HIGHLIGHT);
+    }
+  } catch {
+    // ranges may be stale right after a DOM update
+  }
+}
+
 export function MarkdownPreview({ path, content }: { path: string; content: string }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const articleRef = useRef<HTMLElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
   const html = useMemo(() => renderMarkdown(content), [content]);
+  const [findOpen, setFindOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [caseSensitive, setCaseSensitive] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [matches, setMatches] = useState<Range[]>([]);
+
+  const scrollToRange = useCallback((range: Range) => {
+    const host = scrollRef.current;
+    if (!host) return;
+    const rect = range.getBoundingClientRect();
+    const hostRect = host.getBoundingClientRect();
+    if (rect.height === 0 && rect.width === 0) return;
+    if (rect.top < hostRect.top + 36 || rect.bottom > hostRect.bottom - 36) {
+      host.scrollTop += rect.top - hostRect.top - Math.max(60, hostRect.height / 2);
+    }
+  }, []);
+
+  useEffect(() => {
+    const onOpen = () => {
+      setFindOpen(true);
+      window.requestAnimationFrame(() => {
+        inputRef.current?.focus();
+        inputRef.current?.select();
+      });
+    };
+    window.addEventListener("balsa:md-find-open", onOpen);
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return;
+      if (e.key.toLowerCase() !== "f") return;
+      e.preventDefault();
+      e.stopPropagation();
+      onOpen();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("balsa:md-find-open", onOpen);
+      window.removeEventListener("keydown", onKey, true);
+    };
+  }, []);
+
+  useEffect(() => {
+    const root = articleRef.current;
+    if (!root || !findOpen || !query) {
+      setMatches([]);
+      return;
+    }
+    const found = collectMatches(root, query, caseSensitive);
+    setMatches(found);
+    setActiveIndex(0);
+  }, [html, findOpen, query, caseSensitive]);
+
+  useEffect(() => {
+    const active = matches.length > 0 ? matches[Math.min(activeIndex, matches.length - 1)] : null;
+    applyFindHighlights(matches, active);
+    if (active) scrollToRange(active);
+  }, [matches, activeIndex, scrollToRange]);
+
+  useEffect(() => {
+    return () => applyFindHighlights([], null);
+  }, []);
+
+  useEffect(() => {
+    if (findOpen) return;
+    setQuery("");
+    setMatches([]);
+  }, [findOpen]);
+
+  const step = (delta: number) => {
+    if (matches.length === 0) return;
+    setActiveIndex((i) => (i + delta + matches.length) % matches.length);
+  };
 
   useEffect(() => {
     const root = articleRef.current;
@@ -147,7 +272,68 @@ export function MarkdownPreview({ path, content }: { path: string; content: stri
   };
 
   return (
-    <div ref={scrollRef} className="min-h-0 flex-1 overflow-auto bg-editor">
+    <div ref={scrollRef} className="relative min-h-0 flex-1 overflow-auto bg-editor">
+      {findOpen && (
+        <div
+          className="popover fade-in sticky top-0 z-20 float-right mr-4 mt-3 flex items-center gap-1.5 px-2 py-1.5"
+          style={{ marginLeft: "auto" }}
+          role="search"
+          aria-label="Markdown 查找"
+        >
+          <input
+            ref={inputRef}
+            className="field h-6 w-44 px-2 font-mono text-[12px]"
+            placeholder="在预览中查找…"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              e.stopPropagation();
+              if (e.key === "Enter") {
+                e.preventDefault();
+                step(e.shiftKey ? -1 : 1);
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                setFindOpen(false);
+              }
+            }}
+            spellCheck={false}
+          />
+          <span className="min-w-[52px] text-center font-mono text-[11px] text-muted" title="匹配位置">
+            {query ? (matches.length === 0 ? "0/0" : `${Math.min(activeIndex + 1, matches.length)}/${matches.length}`) : "0/0"}
+          </span>
+          <label
+            className="flex cursor-pointer items-center gap-1 whitespace-nowrap text-[11px] text-secondary"
+            title="区分大小写"
+          >
+            <input
+              type="checkbox"
+              className="m-0 accent-[var(--accent)]"
+              checked={caseSensitive}
+              onChange={(e) => setCaseSensitive(e.target.checked)}
+            />
+            Aa
+          </label>
+          <button
+            className="icon-btn h-6 w-6"
+            title="上一个匹配 (Shift+Enter)"
+            disabled={matches.length === 0}
+            onClick={() => step(-1)}
+          >
+            <ChevronUp size={13} />
+          </button>
+          <button
+            className="icon-btn h-6 w-6"
+            title="下一个匹配 (Enter)"
+            disabled={matches.length === 0}
+            onClick={() => step(1)}
+          >
+            <ChevronDown size={13} />
+          </button>
+          <button className="icon-btn h-6 w-6" title="关闭查找 (Esc)" onClick={() => setFindOpen(false)}>
+            <X size={13} />
+          </button>
+        </div>
+      )}
       <article
         ref={articleRef}
         className="md-preview selectable"

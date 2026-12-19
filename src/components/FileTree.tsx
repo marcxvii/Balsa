@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, ChevronRight, FilePlus, FolderPlus, Pencil, RefreshCw, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronRight, ExternalLink, FilePlus, FolderPlus, Pencil, RefreshCw, Trash2 } from "lucide-react";
 import { api } from "../lib/api";
 import {
   createTreeEntry,
@@ -10,6 +10,7 @@ import {
   refreshTree,
   renameTreePath,
 } from "../lib/fileActions";
+import { openInExplorer } from "../lib/gitActions";
 import { getState, useApp } from "../lib/store";
 import type { DirEntryInfo, GitFile } from "../types";
 import { FileIcon } from "./FileIcon";
@@ -483,26 +484,38 @@ export function FileTree() {
             className="fade-in fixed z-50 w-[176px] rounded-lg border border-border bg-elev py-1 text-[12px]"
             style={{
               left: Math.min(ctxMenu.x, window.innerWidth - 190),
-              top: Math.min(ctxMenu.y, window.innerHeight - (menuEntry ? 170 : 105)),
+              top: Math.min(ctxMenu.y, window.innerHeight - (menuEntry ? 210 : 140)),
               boxShadow: "var(--shadow)",
             }}
           >
-            <button
-              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-primary hover:bg-hover"
-              onClick={() => void startCreate("new-file", menuDir)}
-            >
-              <FilePlus size={13} />
-              新建文件
-            </button>
-            <button
-              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-primary hover:bg-hover"
-              onClick={() => void startCreate("new-dir", menuDir)}
-            >
-              <FolderPlus size={13} />
-              新建文件夹
-            </button>
             {menuEntry ? (
               <>
+                <button
+                  className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-primary hover:bg-hover"
+                  onClick={() => {
+                    const entry = menuEntry;
+                    setCtxMenu(null);
+                    void openInExplorer(entry.path, entry.is_dir);
+                  }}
+                >
+                  <ExternalLink size={13} />
+                  从资源管理器打开
+                </button>
+                <div className="my-1 border-t border-border" />
+                <button
+                  className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-primary hover:bg-hover"
+                  onClick={() => void startCreate("new-file", menuDir)}
+                >
+                  <FilePlus size={13} />
+                  新建文件
+                </button>
+                <button
+                  className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-primary hover:bg-hover"
+                  onClick={() => void startCreate("new-dir", menuDir)}
+                >
+                  <FolderPlus size={13} />
+                  新建文件夹
+                </button>
                 <div className="my-1 border-t border-border" />
                 <button
                   className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-primary hover:bg-hover"
@@ -528,6 +541,31 @@ export function FileTree() {
               </>
             ) : (
               <>
+                <button
+                  className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-primary hover:bg-hover"
+                  onClick={() => {
+                    setCtxMenu(null);
+                    void openInExplorer("", true);
+                  }}
+                >
+                  <ExternalLink size={13} />
+                  从资源管理器打开
+                </button>
+                <div className="my-1 border-t border-border" />
+                <button
+                  className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-primary hover:bg-hover"
+                  onClick={() => void startCreate("new-file", menuDir)}
+                >
+                  <FilePlus size={13} />
+                  新建文件
+                </button>
+                <button
+                  className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-primary hover:bg-hover"
+                  onClick={() => void startCreate("new-dir", menuDir)}
+                >
+                  <FolderPlus size={13} />
+                  新建文件夹
+                </button>
                 <div className="my-1 border-t border-border" />
                 <button
                   className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-primary hover:bg-hover"

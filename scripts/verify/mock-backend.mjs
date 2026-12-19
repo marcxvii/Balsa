@@ -1381,6 +1381,16 @@ export class MockBackend {
       case "open_external_url":
         this.clipboard = args.url;
         return null;
+      case "open_in_explorer": {
+        const rootPath = args.root;
+        const target = path.join(rootPath, String(args.rel ?? "").replace(/\//g, path.sep));
+        if (!fs.existsSync(rootPath) || !fs.statSync(rootPath).isDirectory()) {
+          throw new Error(`项目目录不存在: ${rootPath}`);
+        }
+        if (!fs.existsSync(target)) throw new Error(`路径不存在: ${target}`);
+        this.explorer = { root: rootPath, rel: args.rel, isDir: !!args.isDir };
+        return null;
+      }
       case "sync_jump_list":
       case "register_window_project":
       case "unregister_window_project":

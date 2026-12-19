@@ -269,6 +269,7 @@ pub fn run() {
             tsc::tsc_cancel,
             webstorm::open_in_webstorm,
             system::open_external_url,
+            system::open_in_explorer,
             jumplist::sync_jump_list,
             launcher::take_launch_targets,
             open_project_window,

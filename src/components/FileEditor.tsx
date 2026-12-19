@@ -33,6 +33,7 @@ import {
   normalizePath,
   reloadTabFromDisk,
   saveTab,
+  scheduleAutoSave,
   toggleEditMode,
 } from "../lib/fileActions";
 import { getState, useApp, type EditorTab } from "../lib/store";
@@ -125,6 +126,7 @@ export function FileEditor({ tab, detached }: { tab: EditorTab | null; detached:
         const s = getState();
         const cur = s.tabs.find((t) => t.id === id);
         if (cur && !cur.dirty) s.patchTab(id, { dirty: true });
+        if (cur && cur.editMode && !cur.externalChange) scheduleAutoSave(id);
       },
       onUpdate: (state) => {
         const id = currentTabIdRef.current;
@@ -541,12 +543,24 @@ export function FileEditor({ tab, detached }: { tab: EditorTab | null; detached:
             e.stopPropagation();
             openGotoLine();
           } else if (key === "f") {
+            if (preview) {
+              e.preventDefault();
+              e.stopPropagation();
+              window.dispatchEvent(new Event("balsa:md-find-open"));
+              return;
+            }
             const view = viewRef.current;
             if (!view) return;
             e.preventDefault();
             e.stopPropagation();
             openSearchPanel(view);
           } else if (key === "r") {
+            if (preview) {
+              e.preventDefault();
+              e.stopPropagation();
+              window.dispatchEvent(new Event("balsa:md-find-open"));
+              return;
+            }
             const view = viewRef.current;
             if (!view) return;
             e.preventDefault();
@@ -723,11 +737,15 @@ export function FileEditor({ tab, detached }: { tab: EditorTab | null; detached:
             <button
               className="icon-btn h-5 w-5"
               onClick={() => {
+                if (preview) {
+                  window.dispatchEvent(new Event("balsa:md-find-open"));
+                  return;
+                }
                 const view = viewRef.current;
                 if (view) openSearchPanel(view);
               }}
-              disabled={tab.loading || !!tab.error || preview}
-              title="查找 / 替换 (Ctrl+F)"
+              disabled={tab.loading || !!tab.error}
+              title={preview ? "在预览中查找 (Ctrl+F)" : "查找 / 替换 (Ctrl+F)"}
             >
               <Search size={12} />
             </button>

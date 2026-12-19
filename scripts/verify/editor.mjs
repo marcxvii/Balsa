@@ -18,7 +18,8 @@ async function main() {
     "package.json": JSON.stringify({ name: "demo", scripts: { dev: "vite" } }, null, 2),
     "src/main.ts": "export const a = 1;\nexport const b = 2;\n",
     "src/extra.ts": "export const c = 3;\n",
-    "docs/guide.md": "# Guide\n\nHello **world**\n\n## Section\n\n[local](../src/main.ts)\n",
+    "docs/guide.md":
+      "# Guide\n\nHello **world**\n\nAlpha alpha ALPHA one.\n\n## Section\n\nAlpha again here.\n\n[local](../src/main.ts)\n",
     "old.txt": "delete me\n",
   });
   fs.writeFileSync(path.join(root, "gbk.txt"), Buffer.from([0xc4, 0xe3, 0xba, 0xc3, 0x0a]));
@@ -80,6 +81,39 @@ async function main() {
     await waitIdle(page, 700);
     r.check("确认删除后文件移除", !fs.existsSync(path.join(root, "old.txt")) && (await page.locator('button[title="old.txt"]').count()) === 0);
 
+    // --- open in file explorer context menu ---
+    backend.explorer = null;
+    await page.locator('button[title="src/renamed2.ts"]').click({ button: "right" });
+    await waitIdle(page, 200);
+    r.check("文件右键菜单提供从资源管理器打开", (await page.locator('button:has-text("从资源管理器打开")').count()) > 0);
+    await page.locator('button:has-text("从资源管理器打开")').click();
+    await waitIdle(page, 400);
+    r.check(
+      "文件从资源管理器打开调用 /select 定位",
+      backend.explorer?.rel === "src/renamed2.ts" && backend.explorer?.isDir === false,
+      JSON.stringify(backend.explorer),
+    );
+    await page.locator('button[title="src"]').click({ button: "right" });
+    await waitIdle(page, 200);
+    await page.locator('button:has-text("从资源管理器打开")').click();
+    await waitIdle(page, 400);
+    r.check(
+      "文件夹从资源管理器打开直接打开目录",
+      backend.explorer?.rel === "src" && backend.explorer?.isDir === true,
+      JSON.stringify(backend.explorer),
+    );
+    backend.explorer = null;
+    const treeBox = await page.locator('aside').first().boundingBox();
+    await page.mouse.click(treeBox.x + treeBox.width - 20, treeBox.y + treeBox.height - 20, { button: "right" });
+    await waitIdle(page, 200);
+    await page.locator('button:has-text("从资源管理器打开")').click();
+    await waitIdle(page, 400);
+    r.check(
+      "空白处从资源管理器打开项目根目录",
+      backend.explorer?.rel === "" && backend.explorer?.isDir === true,
+      JSON.stringify(backend.explorer),
+    );
+
     // --- non-UTF-8 protection ---
     await page.locator('button[title="gbk.txt"]').click();
     await waitForText(page, "无法以文本方式打开文件");
@@ -106,6 +140,30 @@ async function main() {
     await waitForText(page, "已保存 main.ts", 8000);
     await waitIdle(page, 500);
     r.check("编辑后 Ctrl+S 保存落盘", fs.readFileSync(path.join(root, "src/main.ts"), "utf8").includes("export const d = 4;"));
+
+    // --- auto save ---
+    await page.locator(".cm-content").click();
+    await page.keyboard.press("Control+End");
+    await page.keyboard.type("\nexport const autosaved = 5;");
+    await waitIdle(page, 2200);
+    r.check("编辑后自动保存落盘", fs.readFileSync(path.join(root, "src/main.ts"), "utf8").includes("export const autosaved = 5;"));
+    r.check("自动保存后标签不再显示未保存", !(await page.locator("main").innerText()).includes("● 未保存"));
+    // auto save must respect external-change protection
+    await page.locator(".cm-content").click();
+    await page.keyboard.press("Control+End");
+    await page.keyboard.type(" // autosave-mine");
+    await page.keyboard.press("Control+s");
+    await waitIdle(page, 900);
+    writeFiles(root, { "src/main.ts": "export const external = 1;\n" });
+    // trigger autosave without a watcher event: type more, wait for the debounce
+    await page.keyboard.type(" more");
+    await waitIdle(page, 2200);
+    const conflictShot = await page.locator("main").innerText();
+    r.check("自动保存遇到磁盘外部修改不静默覆盖", fs.readFileSync(path.join(root, "src/main.ts"), "utf8") === "export const external = 1;\n");
+    r.check("自动保存遇外部修改显示冲突横幅", conflictShot.includes("该文件已在磁盘上被修改"));
+    await page.locator('button:has-text("强制覆盖保存")').click();
+    await waitIdle(page, 800);
+    r.check("确认强制覆盖后写入编辑器内容", fs.readFileSync(path.join(root, "src/main.ts"), "utf8").includes("autosave-mine more"));
     // CRLF roundtrip
     fs.writeFileSync(path.join(root, "crlf.ts"), "const x = 1;\r\nconst y = 2;\r\n");
     await page.locator('button[title="刷新文件树"]').click();
@@ -225,6 +283,38 @@ async function main() {
     const mdText = await page.locator("main").innerText();
     r.check("Markdown 默认预览渲染", mdText.includes("Guide") && mdText.includes("Section") && (await page.locator("main h1, main h2").count()) >= 2);
     r.check("Markdown 预览渲染加粗与链接", (await page.locator("main strong").count()) > 0 && (await page.locator("main a").count()) > 0);
+    // preview text search: Ctrl+F opens find bar, highlights matches, navigates, toggle case, Esc closes
+    await page.locator("article.md-preview").click({ position: { x: 10, y: 10 } });
+    await page.keyboard.press("Control+f");
+    await waitIdle(page, 300);
+    const findInput = page.locator('input[placeholder="在预览中查找…"]');
+    r.check("Markdown 预览 Ctrl+F 打开查找框", (await findInput.count()) === 1);
+    await findInput.fill("alpha");
+    await waitIdle(page, 400);
+    const findBarText = await page.locator('[aria-label="Markdown 查找"]').innerText();
+    r.check("Markdown 预览查找统计不区分大小写匹配", findBarText.includes("1/4"), findBarText.replace(/\s+/g, " "));
+    const highlightCount = await page.evaluate(() => CSS.highlights.get("md-find")?.size ?? 0);
+    r.check("Markdown 预览高亮全部匹配", highlightCount === 4, `count=${highlightCount}`);
+    await findInput.press("Enter");
+    await waitIdle(page, 200);
+    r.check("Enter 跳转到下一个匹配", (await page.locator('[aria-label="Markdown 查找"]').innerText()).includes("2/4"));
+    await findInput.press("Shift+Enter");
+    await waitIdle(page, 200);
+    r.check("Shift+Enter 跳转到上一个匹配", (await page.locator('[aria-label="Markdown 查找"]').innerText()).includes("1/4"));
+    await page.locator('[aria-label="Markdown 查找"] button[title="上一个匹配 (Shift+Enter)"]').click();
+    await waitIdle(page, 200);
+    r.check("环绕跳转到最后一个匹配", (await page.locator('[aria-label="Markdown 查找"]').innerText()).includes("4/4"));
+    await page.locator('[aria-label="Markdown 查找"] label:has-text("Aa")').click();
+    await waitIdle(page, 300);
+    r.check("区分大小写后只匹配大写", (await page.locator('[aria-label="Markdown 查找"]').innerText()).includes("1/1"));
+    const currentCount = await page.evaluate(() => CSS.highlights.get("md-find-current")?.size ?? 0);
+    r.check("当前匹配单独高亮", currentCount === 1, `current=${currentCount}`);
+    await findInput.fill("zzz-no-match");
+    await waitIdle(page, 300);
+    r.check("无匹配显示 0/0", (await page.locator('[aria-label="Markdown 查找"]').innerText()).includes("0/0"));
+    await findInput.press("Escape");
+    await waitIdle(page, 300);
+    r.check("Esc 关闭预览查找框并清除高亮", (await page.locator('[aria-label="Markdown 查找"]').count()) === 0 && (await page.evaluate(() => CSS.highlights.get("md-find")?.size ?? 0)) === 0);
     // relative link opens project file
     await page.locator('main a:has-text("local")').click();
     await waitIdle(page, 600);

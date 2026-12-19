@@ -1,8 +1,8 @@
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { api } from "./api";
 import { clearEditorCache } from "./cm";
-import { basename, normalizePath, reloadTabFromDisk, scheduleTreeRefresh } from "./fileActions";
-import { invalidateGitRequests, resetGitState, scheduleGitRefresh } from "./gitActions";
+import { basename, cancelAllAutoSaves, normalizePath, reloadTabFromDisk, scheduleTreeRefresh } from "./fileActions";
+import { invalidateGitRequests, resetGitState, scheduleGitRefresh, scheduleLogRefresh } from "./gitActions";
 import { invalidatePackageRequests, refreshPackages } from "./packagesActions";
 import { terminalManager } from "./terminals";
 import { cancelTsc, runTscCheck, scheduleTscCheck, shouldRerunTscForPath } from "./tscActions";
@@ -145,6 +145,7 @@ export async function openPendingWindowProject(): Promise<void> {
 
 export function closeProject(): void {
   void api.unregisterWindowProject().catch(() => undefined);
+  cancelAllAutoSaves();
   terminalManager.disposeAll();
   void api.unwatchProject().catch(() => undefined);
   cancelTsc();
@@ -224,7 +225,10 @@ function handleFsChanged(payload: { paths?: string[]; git?: boolean }): void {
   if (rels.length > 0) scheduleTreeRefresh();
   if (pkgChanged) void refreshPackages();
   if (tscRelevant && getState().tsAuto) scheduleTscCheck(2500);
-  if (payload.git) scheduleGitRefresh(450);
+  if (payload.git) {
+    scheduleGitRefresh(450);
+    scheduleLogRefresh(450);
+  }
   for (const id of reloadIds) void reloadTabFromDisk(id, false);
 }
 

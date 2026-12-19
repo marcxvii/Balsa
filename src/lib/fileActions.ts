@@ -141,7 +141,7 @@ export function openDiffTab(
   }
 }
 
-export async function saveTab(tabId: string, force = false): Promise<boolean> {
+export async function saveTab(tabId: string, force = false, silent = false): Promise<boolean> {
   const latest = flushTab(tabId);
   const s = getState();
   const root = s.projectRoot;
@@ -175,7 +175,7 @@ export async function saveTab(tabId: string, force = false): Promise<boolean> {
       error: null,
     });
     markEditorTabDirty(tabId, stillDirty);
-    getState().toast(`已保存 ${tab.title}`, "success");
+    if (!silent) getState().toast(`已保存 ${tab.title}`, "success");
     if (getState().tsAuto && shouldRerunTscForPath(tab.path)) {
       scheduleTscCheck(2500);
     }
@@ -207,6 +207,54 @@ export async function saveTab(tabId: string, force = false): Promise<boolean> {
   }
 }
 
+const AUTO_SAVE_DELAY_MS = 900;
+const autoSaveTimers = new Map<string, number>();
+const saveInFlight = new Set<string>();
+
+export function scheduleAutoSave(tabId: string): void {
+  const prev = autoSaveTimers.get(tabId);
+  if (prev != null) window.clearTimeout(prev);
+  const timer = window.setTimeout(() => {
+    autoSaveTimers.delete(tabId);
+    void runAutoSave(tabId);
+  }, AUTO_SAVE_DELAY_MS);
+  autoSaveTimers.set(tabId, timer);
+}
+
+async function runAutoSave(tabId: string): Promise<void> {
+  const root = getState().projectRoot;
+  const tab = getState().tabs.find((t) => t.id === tabId);
+  if (!root || !tab || tab.kind !== "file") return;
+  if (tab.loading || tab.error || !tab.editMode || !tab.dirty) return;
+  // 外部修改冲突时停止自动保存，等待用户明确选择载入或强制覆盖
+  if (tab.externalChange) return;
+  if (saveInFlight.has(tabId)) {
+    scheduleAutoSave(tabId);
+    return;
+  }
+  saveInFlight.add(tabId);
+  try {
+    const saved = await saveTab(tabId, false, true);
+    const after = getState().tabs.find((t) => t.id === tabId);
+    if (saved && after?.dirty && !after.externalChange) scheduleAutoSave(tabId);
+  } finally {
+    saveInFlight.delete(tabId);
+  }
+}
+
+export function cancelAutoSave(tabId: string): void {
+  const timer = autoSaveTimers.get(tabId);
+  if (timer != null) {
+    window.clearTimeout(timer);
+    autoSaveTimers.delete(tabId);
+  }
+}
+
+export function cancelAllAutoSaves(): void {
+  for (const timer of autoSaveTimers.values()) window.clearTimeout(timer);
+  autoSaveTimers.clear();
+}
+
 export async function closeTab(tabId: string): Promise<void> {
   const latest = flushTab(tabId);
   const tab = getState().tabs.find((t) => t.id === tabId);
@@ -221,6 +269,7 @@ export async function closeTab(tabId: string): Promise<void> {
     if (!ok) return;
   }
   dropEditorCache(tabId);
+  cancelAutoSave(tabId);
   getState().closeTabState(tabId);
 }
 
@@ -278,6 +327,17 @@ export async function reloadTabFromDisk(tabId: string, force = false): Promise<v
         loading: false,
       });
       markEditorTabDirty(tabId, false);
+    } else if (res.content === cur.savedContent) {
+      // 磁盘内容与上次保存一致（多为自身写入触发的监听回响），用户又继续输入了，不算外部冲突
+      getState().patchTab(tabId, {
+        mtime: res.mtime,
+        externalChange: false,
+        externalContent: null,
+        externalEol: null,
+        externalBom: null,
+        externalMtime: null,
+        loading: false,
+      });
     } else {
       getState().patchTab(tabId, {
         externalChange: true,

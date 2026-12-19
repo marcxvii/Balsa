@@ -129,6 +129,8 @@ export const api = {
     invoke<{ opened: boolean; method: string | null; message: string }>("open_in_webstorm", { root }),
 
   openExternalUrl: (url: string) => invoke<void>("open_external_url", { url }),
+  openInExplorer: (root: string, rel: string, isDir: boolean) =>
+    invoke<void>("open_in_explorer", { root, rel, isDir }),
 
   syncJumpList: (projects: string[]) => invoke<void>("sync_jump_list", { projects }),
 

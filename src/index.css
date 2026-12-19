@@ -613,6 +613,15 @@ textarea.field {
 }
 
 /* Markdown preview */
+::highlight(md-find) {
+  background-color: var(--warn-bg);
+}
+::highlight(md-find-current) {
+  background-color: var(--accent-bg);
+  text-decoration: underline;
+  text-decoration-color: var(--accent);
+}
+
 .md-preview {
   max-width: 880px;
   margin: 0 auto;

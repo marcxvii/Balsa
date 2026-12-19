@@ -206,6 +206,37 @@ async function main() {
     await waitIdle(page, 400);
     r.check("点击提交文件打开提交 Diff", (await page.locator("text=提交: remote2.ts").count()) > 0);
 
+    // --- log auto refresh on git changes (no manual close/reopen) ---
+    const logCallsBefore = backend.calls.filter((c) => c.cmd === "git_log").length;
+    const detailCallsBefore = backend.calls.filter((c) => c.cmd === "git_show_commit").length;
+    const branchCallsBefore = backend.calls.filter((c) => c.cmd === "git_branches").length;
+    commitFile(local, "src/auto.ts", "export const auto = 1;\n", "external auto refresh commit");
+    git(local, ["branch", "auto-log-branch"]);
+    await backend.emitEvent("fs-changed", { paths: [], git: true });
+    await waitIdle(page, 1300);
+    r.check(
+      "仓库变更后日志自动刷新出新提交",
+      (await page.locator("text=external auto refresh commit").count()) > 0 && backend.calls.filter((c) => c.cmd === "git_log").length > logCallsBefore,
+    );
+    r.check(
+      "仓库变更后分支列表自动刷新",
+      backend.calls.filter((c) => c.cmd === "git_branches").length > branchCallsBefore &&
+        (await page.locator('aside button[title="auto-log-branch"]').count()) > 0,
+    );
+    r.check(
+      "日志自动刷新时同步重载提交详情",
+      backend.calls.filter((c) => c.cmd === "git_show_commit").length > detailCallsBefore,
+    );
+    await page.locator('button[title*="external auto refresh commit"]').first().click();
+    await waitIdle(page, 500);
+    const detailAfterRefresh = await page.locator("aside").last().innerText();
+    r.check("日志自动刷新后提交详情同步更新", detailAfterRefresh.includes("auto.ts"));
+    // non-git fs change must not trigger log reload
+    const logCallsStable = backend.calls.filter((c) => c.cmd === "git_log").length;
+    await backend.emitEvent("fs-changed", { paths: [path.join(local, "src/auto.ts")], git: false });
+    await waitIdle(page, 900);
+    r.check("非 Git 文件变更不触发日志刷新", backend.calls.filter((c) => c.cmd === "git_log").length === logCallsStable);
+
     // --- merge commit log (build a merge and reload log) ---
     await page.locator('button[title="关闭日志"]').click();
     git(local, ["checkout", "-b", "side"]);
@@ -213,6 +244,7 @@ async function main() {
     git(local, ["checkout", "main"]);
     commitFile(local, "src/mainline.ts", "export const mainline = 1;\n", "mainline commit");
     git(local, ["merge", "--no-ff", "side", "-m", "merge side into main"]);
+    git(local, ["branch", "-D", "auto-log-branch"]);
     await page.locator('button[title="Git 日志（底部工具窗口）"]').click();
     await waitForText(page, "merge side into main", 10000);
     await waitIdle(page, 600);

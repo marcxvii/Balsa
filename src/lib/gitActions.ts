@@ -842,10 +842,11 @@ export async function loadLog(reset: boolean): Promise<void> {
   if (!reset && s.logLoading) return;
   const seq = s.logRequestSeq + 1;
   const skip = reset ? 0 : s.logCommits.length;
+  const prevDetailHash = reset ? s.logDetailHash : null;
   getState().patch({
     logRequestSeq: seq,
     logLoading: true,
-    ...(reset ? { logHasMore: false, logDetail: null, logDetailHash: null } : {}),
+    ...(reset ? { logHasMore: false } : {}),
   });
   try {
     const cur = getState();
@@ -860,8 +861,13 @@ export async function loadLog(reset: boolean): Promise<void> {
     if (now.projectRoot !== root || now.logRequestSeq !== seq) return;
     const merged = reset ? commits : [...now.logCommits, ...commits];
     getState().patch({ logCommits: merged, logHasMore: commits.length === LOG_PAGE, logLoading: false });
-    if (reset && merged.length > 0) {
-      void loadLogDetail(merged[0].hash);
+    if (reset) {
+      if (merged.length === 0) {
+        getState().patch({ logDetail: null, logDetailHash: null });
+      } else {
+        const keep = prevDetailHash && merged.some((c) => c.hash === prevDetailHash);
+        void loadLogDetail(keep ? prevDetailHash! : merged[0].hash);
+      }
     }
   } catch (e) {
     const now = getState();
@@ -878,6 +884,18 @@ export async function loadMoreLog(): Promise<void> {
 export function scheduleLogReload(delay = 350): void {
   window.clearTimeout(logDebounce);
   logDebounce = window.setTimeout(() => {
+    void loadLog(true);
+  }, delay);
+}
+
+export function scheduleLogRefresh(delay = 450): void {
+  const s = getState();
+  if (!s.logTabOpen || !s.projectRoot) return;
+  window.clearTimeout(logDebounce);
+  logDebounce = window.setTimeout(() => {
+    const cur = getState();
+    if (!cur.logTabOpen || !cur.projectRoot) return;
+    void loadBranches();
     void loadLog(true);
   }, delay);
 }
@@ -902,6 +920,18 @@ export function refreshLogIfLoaded(): void {
   if (s.logTabOpen) {
     void loadBranches();
     void loadLog(true);
+  }
+}
+
+export async function openInExplorer(rel: string, isDir: boolean): Promise<void> {
+  const root = getState().projectRoot;
+  if (!root) return;
+  try {
+    await api.openInExplorer(root, rel, isDir);
+    const label = rel ? basename(rel) : basename(root) || root;
+    getState().toast(isDir ? `已在资源管理器中打开 ${label}` : `已在资源管理器中定位 ${label}`, "info");
+  } catch (e) {
+    getState().toast(String(e), "error");
   }
 }
 
