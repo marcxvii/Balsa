@@ -116,15 +116,38 @@ npm run version:check        # 校验版本一致（CI 使用）
 
 目标：在 Release 构建下对照 `VISION.md` 第 3 节参考目标做一次真实测量，记录硬件与项目规模；只优化实测超标的项，不预先重构。
 
-- [ ] 记录测试机硬件（CPU/内存/系统）与测试项目规模（文件数、`node_modules` 体积、Git 提交数）
-- [ ] 空工作台内存占用（含 WebView2 进程组）
-- [ ] 正常项目空闲内存占用（含 WebView2 进程组）
-- [ ] 空闲 CPU 平均占用（打开项目静置 60s 采样）
-- [ ] 应用冷启动耗时（双击到可交互）
-- [ ] 已缓存文件切换耗时（连续切换 10 个已打开标签取均值）
-- [ ] 本地 Git Log 首批加载耗时
-- [ ] 常驻 Node.js 进程数（应为 0）与 WebView 实例数（应为 1）
-- [ ] 根据实测结果定位超标项并单独立项优化（不改动功能面）
+**实测记录（2026-12-19，`scripts/perf/` 可复用脚本；隐藏桌面 + 临时 WebView2 profile 启动 Release `src-tauri/target/release/balsa.exe`，不干扰真实桌面）**
+
+- 硬件：Intel Core Ultra 9 285H（16 逻辑核）/ 31.4 GB / Windows 11 家庭版 10.0.26300 / WebView2 159.0.4402.55
+- 测试项目：`D:\projects\data-share-platform-web`（Umi/React + AntD，`main_lanzhou_bank` 分支）：源码 401 个文件、排除 `node_modules`/`.git` 共 1390 个文件、`node_modules` 2.47 GB、Git 提交 528 个、跟踪文件 289 个
+- 方法：内存统计含 `balsa.exe` + WebView2 进程组全部子进程（Working Set、Private Working Set、Private Bytes 三个口径；CDP 驱动组与无调试端口静默组各跑一遍，数值一致）；空闲 CPU 为静置 60s 采样（`PercentProcessorTime / 逻辑核数`），同时给出占单核口径；冷启动为进程创建时刻（`CreateProcessW` 前）到欢迎页按钮完成首帧渲染（3 次）；标签切换为 10 个已缓存源码文件三轮共 30 次 DOM 点击到状态栏路径与 CodeMirror 内容就绪的耗时；Git Log 为点击日志按钮到 200 行提交行与详情“变更文件”出现
+
+| 指标 | 参考目标 | 实测 | 结论 |
+|---|---:|---:|---|
+| 空工作台内存（工作集 / 专用工作集 / 专用字节） | ≤150 MB | 467 MB / **152.6 MB** / 212 MB | 专用工作集约超 2.6 MB（约 1.7%），工作集口径明显偏高 |
+| 正常项目空闲内存（工作集 / 专用工作集 / 专用字节） | ≤300 MB | 537 MB / **218.7 MB** / 277.9 MB | 达标（专用工作集） |
+| 空闲 CPU 平均占用（60s） | ≤0.5% | **0.042%** 整机（占单核 0.67%） | 整机口径达标；主要为 WebView2 browser 进程空闲唤醒 |
+| 应用冷启动（双击到可交互） | ≤1.5 秒 | **540 ms**（557/540/516） | 达标 |
+| 已缓存文件切换（10 标签×3 轮均值） | ≤50 ms | **10 ms**（最大 12 ms） | 达标 |
+| 本地 Git Log 首批加载（200 条 + 详情） | ≤500 ms | **356 ms** | 达标 |
+| 常驻 Node.js 进程 | 0 个 | **0 个** | 达标 |
+| WebView 实例 | 1 个 | **1 个**（browser 1 + renderer 1） | 达标 |
+| 进程总数（诊断参考） | — | 7 个（balsa 1 + msedgewebview2 browser/crashpad/gpu/utility×2/renderer） | — |
+
+- 正常项目打开（从提交路径到顶栏出现项目名）43 ms；打开后 `tsc` 首检 6.0 s（项目自身有 27 个既有 TS 错误，非 Balsa 问题）
+- 空工作台主要内存来自 WebView2 进程组（专用工作集：browser 25.3 MB、gpu-process 83.0 MB、renderer 26.4 MB、utility 7.2+3.0 MB、crashpad 1.6 MB），Balsa 自身 Rust 主进程仅 6.1 MB；`gpu-process` 占专用工作集一半以上
+- 参考 `dist/` 打包：`index-*.js` 1.5 MB（含 CodeMirror 语言包与 xterm 主包），启动时一次性加载
+- 空工作台专用工作集（152.6 MB）较参考目标高 2.6 MB（约 1.7%）；待用户确认是否立项优化（按 `VISION.md` 第 3 节“重点控增量”，先记录基线，不擅自改动功能面）
+
+- [x] 记录测试机硬件（CPU/内存/系统）与测试项目规模（文件数、`node_modules` 体积、Git 提交数）
+- [x] 空工作台内存占用（含 WebView2 进程组）：467 MB WS / 152.6 MB 专用工作集 / 212 MB Private Bytes
+- [x] 正常项目空闲内存占用（含 WebView2 进程组）：537 MB WS / 218.7 MB 专用工作集 / 277.9 MB Private Bytes
+- [x] 空闲 CPU 平均占用（打开项目静置 60s 采样）：0.042% 整机（0.67% 单核口径）
+- [x] 应用冷启动耗时（双击到可交互）：中位数 540 ms
+- [x] 已缓存文件切换耗时（连续切换 10 个已打开标签取均值）：10 ms（30 次）
+- [x] 本地 Git Log 首批加载耗时：356 ms（200 条 + 详情）
+- [x] 常驻 Node.js 进程数（应为 0）与 WebView 实例数（应为 1）：0 / 1
+- [ ] 根据实测结果定位超标项并单独立项优化（不改动功能面）——待用户确认
 
 ## Phase 1：日常体验打磨（V1.1，全部限定在 6 项核心体验内）
 
