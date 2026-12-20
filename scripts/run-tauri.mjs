@@ -33,15 +33,15 @@ const child = spawn(process.execPath, [cli, ...args], {
 });
 
 function syncReleaseArtifacts() {
+  const version = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")).version;
   const bundleDir = path.join(root, "src-tauri", "target", "release", "bundle", "nsis");
   const installers = existsSync(bundleDir)
-    ? readdirSync(bundleDir).filter((name) => name.endsWith("-setup.exe"))
+    ? readdirSync(bundleDir).filter((name) => name.startsWith(`Balsa_${version}_`) && name.endsWith("-setup.exe"))
     : [];
   if (installers.length === 0) {
     throw new Error(`No NSIS installer found in ${bundleDir}`);
   }
 
-  const version = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")).version;
   const releaseDir = path.join(root, "release");
   mkdirSync(releaseDir, { recursive: true });
   for (const name of readdirSync(releaseDir)) {
