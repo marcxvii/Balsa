@@ -176,7 +176,7 @@ fn build_hdrop(paths: &[String]) -> Vec<u8> {
     };
     unsafe {
         std::ptr::copy_nonoverlapping(
-            (&header as *const _ as *const u8),
+            &header as *const _ as *const u8,
             buf.as_mut_ptr(),
             HEADER,
         );
@@ -329,8 +329,11 @@ mod tests {
         // fWide (offset 16 within the packed header) must be 1.
         assert_eq!(i32::from_le_bytes([data[16], data[17], data[18], data[19]]), 1);
         let wide: Vec<u16> = data[header..]
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .copied()
+            .map(u16::from_le_bytes)
             .collect();
         let text = String::from_utf16_lossy(&wide);
         let parts: Vec<&str> = text.trim_end_matches('\0').split('\0').collect();
