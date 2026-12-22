@@ -126,6 +126,22 @@ fn commit_all(dir: &Path, msg: &str) {
 }
 
 #[tokio::test]
+async fn status_lists_individual_files_in_new_directories() {
+    let sb = Sandbox::new("untracked");
+    git(&sb.dir, &["init", "-b", "main"]);
+    git(&sb.dir, &["config", "status.showUntrackedFiles", "normal"]);
+    write(&sb.dir, "new/.gitignore", "*.tmp\n");
+    write(&sb.dir, "new/index.ts", "export {};\n");
+    write(&sb.dir, "new/sub/中文 file.ts", "export {};\n");
+    write(&sb.dir, "new/sub/cache.tmp", "ignored");
+
+    let st = git_status(root_str(&sb.dir)).await.unwrap();
+    assert!(st.files.iter().all(|f| f.untracked));
+    let paths: Vec<_> = st.files.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(paths, ["new/.gitignore", "new/index.ts", "new/sub/中文 file.ts"]);
+}
+
+#[tokio::test]
 async fn status_commit_push_and_partial_commit() {
     let fx = fixture("status");
     let local = root_str(&fx.local);

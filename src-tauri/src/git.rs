@@ -423,7 +423,14 @@ async fn status_details(root: &Path) -> Result<GitStatus, String> {
     }
     let out = run_git(
         root,
-        &sv(&["--no-optional-locks", "status", "--porcelain=v2", "--branch", "-z"]),
+        &sv(&[
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v2",
+            "--branch",
+            "--untracked-files=all",
+            "-z",
+        ]),
     )
     .await?;
     if !out.success {
