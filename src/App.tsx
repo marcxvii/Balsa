@@ -83,11 +83,13 @@ export default function App() {
   useEffect(() => {
     let unlisten: (() => void) | null = null;
     let disposed = false;
-    void initLaunchHandling().then((fn) => {
+    void (async () => {
+      await openPendingWindowProject();
+      if (disposed) return;
+      const fn = await initLaunchHandling();
       if (disposed) fn();
       else unlisten = fn;
-    });
-    void openPendingWindowProject();
+    })();
     refreshJumpList();
     return () => {
       disposed = true;

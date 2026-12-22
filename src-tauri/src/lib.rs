@@ -33,18 +33,57 @@ fn focus_existing_window(app: &tauri::AppHandle, label: &str) -> bool {
     true
 }
 
+fn project_contains_key(project_key: &str, target_key: &str) -> bool {
+    if project_key == target_key {
+        return true;
+    }
+    if project_key.ends_with('/') {
+        return target_key.starts_with(project_key);
+    }
+    target_key
+        .strip_prefix(project_key)
+        .is_some_and(|rest| rest.starts_with('/'))
+}
+
+fn find_matching_project_window(
+    map: &HashMap<String, String>,
+    key: &str,
+    include_ancestors: bool,
+    ignore_label: Option<&str>,
+) -> Option<String> {
+    map.iter()
+        .filter(|(label, _)| Some(label.as_str()) != ignore_label)
+        .filter(|(_, proj)| {
+            if include_ancestors {
+                project_contains_key(proj, key)
+            } else {
+                proj.as_str() == key
+            }
+        })
+        .max_by_key(|(_, proj)| proj.len())
+        .map(|(label, _)| label.clone())
+}
+
 fn focus_project_window_if_open(
     app: &tauri::AppHandle,
     state: &AppState,
     key: &str,
+    include_ancestors: bool,
     ignore_label: Option<&str>,
 ) -> Option<String> {
     let label = state.window_projects.lock().ok().and_then(|map| {
-        map.iter()
-            .find(|(label, v)| *v == key && Some(label.as_str()) != ignore_label)
-            .map(|(label, _)| label.clone())
+        find_matching_project_window(&map, key, include_ancestors, ignore_label)
     })?;
     if focus_existing_window(app, &label) {
+        return Some(label);
+    }
+    // A window reserved by open_project_window may still be building.
+    if state
+        .pending_projects
+        .lock()
+        .ok()
+        .is_some_and(|pending| pending.contains_key(&label))
+    {
         return Some(label);
     }
     if let Ok(mut map) = state.window_projects.lock() {
@@ -53,10 +92,61 @@ fn focus_project_window_if_open(
     None
 }
 
+fn route_single_instance_targets(app: &tauri::AppHandle, targets: Vec<launcher::LaunchTarget>) {
+    let fallback_label = if app.get_webview_window("main").is_some() {
+        Some("main".to_string())
+    } else {
+        app.webview_windows().into_keys().next()
+    };
+    if targets.is_empty() {
+        if let Some(label) = fallback_label.as_deref() {
+            focus_existing_window(app, label);
+        }
+        return;
+    }
+
+    let state = app.state::<AppState>();
+    let projects = state
+        .window_projects
+        .lock()
+        .map(|m| m.clone())
+        .unwrap_or_default();
+    let pending = state
+        .pending_projects
+        .lock()
+        .map(|m| m.clone())
+        .unwrap_or_default();
+    let empty_label = fallback_label
+        .iter()
+        .cloned()
+        .chain(app.webview_windows().into_keys())
+        .find(|label| !projects.contains_key(label) && !pending.contains_key(label));
+
+    for target in targets {
+        let key = state::project_key(&target.path);
+        if let Some(label) = find_matching_project_window(&projects, &key, !target.is_dir, None) {
+            if focus_existing_window(app, &label) || pending.contains_key(&label) {
+                launcher::enqueue_to(app, &label, vec![target]);
+                continue;
+            }
+        }
+        if let Some(ref empty) = empty_label {
+            launcher::enqueue_to(app, empty, vec![target]);
+            focus_existing_window(app, empty);
+        } else if let Some(ref fallback) = fallback_label {
+            // Do not steal focus to an unrelated project window; it will spawn a new window.
+            launcher::enqueue_to(app, fallback, vec![target]);
+        } else {
+            launcher::enqueue_to(app, "main", vec![target]);
+        }
+    }
+}
+
 // Webview creation deadlocks on Windows in synchronous commands; keep this async.
 #[tauri::command]
 async fn open_project_window(
     root: String,
+    file_path: Option<String>,
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<(), String> {
@@ -64,6 +154,7 @@ async fn open_project_window(
     if !path.is_dir() {
         return Err(format!("项目目录不存在: {}", root));
     }
+    let target = file_path.as_deref().and_then(launcher::resolve_arg);
     let key = state::project_key(&root);
     let label = loop {
         let (reserved, label) = {
@@ -87,7 +178,15 @@ async fn open_project_window(
         if reserved {
             break label;
         }
-        if focus_existing_window(&app, &label) {
+        let still_pending = state
+            .pending_projects
+            .lock()
+            .ok()
+            .is_some_and(|pending| pending.contains_key(&label));
+        if focus_existing_window(&app, &label) || still_pending {
+            if let Some(t) = target {
+                launcher::enqueue_to(&app, &label, vec![t]);
+            }
             return Ok(());
         }
         if let Ok(mut map) = state.window_projects.lock() {
@@ -96,6 +195,11 @@ async fn open_project_window(
     };
     if let Ok(mut pending) = state.pending_projects.lock() {
         pending.insert(label.clone(), root.clone());
+    }
+    if let Some(t) = target {
+        if let Ok(mut queues) = state.launch_queue.lock() {
+            queues.entry(label.clone()).or_default().push(t);
+        }
     }
     let name = path
         .file_name()
@@ -117,6 +221,9 @@ async fn open_project_window(
         if let Ok(mut map) = state.window_projects.lock() {
             map.remove(&label);
         }
+        if let Ok(mut queues) = state.launch_queue.lock() {
+            queues.remove(&label);
+        }
         return Err(format!("创建新窗口失败: {}", e));
     }
     Ok(())
@@ -130,14 +237,18 @@ fn focus_project_window(
     window: tauri::WebviewWindow,
     state: tauri::State<'_, AppState>,
 ) -> bool {
-    let key = state::project_key(&root);
-    let Some(label) = focus_project_window_if_open(&app, &state, &key, Some(window.label())) else {
+    let target = file_path.as_deref().and_then(launcher::resolve_arg);
+    let (key, include_ancestors) = match target.as_ref() {
+        Some(t) => (state::project_key(&t.path), true),
+        None => (state::project_key(&root), false),
+    };
+    let Some(label) =
+        focus_project_window_if_open(&app, &state, &key, include_ancestors, Some(window.label()))
+    else {
         return false;
     };
-    if let Some(file_path) = file_path {
-        if let Some(target) = launcher::resolve_arg(&file_path) {
-            launcher::enqueue_to(&app, &label, vec![target]);
-        }
+    if let Some(t) = target {
+        launcher::enqueue_to(&app, &label, vec![t]);
     }
     true
 }
@@ -183,17 +294,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             let targets = launcher::parse_launch_args(argv.into_iter().skip(1));
-            let target_window = app
-                .get_webview_window("main")
-                .or_else(|| app.webview_windows().into_values().next());
-            if let Some(window) = target_window {
-                launcher::enqueue_to(app, window.label(), targets);
-                let _ = window.unminimize();
-                let _ = window.show();
-                let _ = window.set_focus();
-            } else {
-                launcher::enqueue_to(app, "main", targets);
-            }
+            route_single_instance_targets(app, targets);
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -298,4 +399,48 @@ pub fn run() {
             }
             _ => {}
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{find_matching_project_window, project_contains_key};
+    use std::collections::HashMap;
+
+    #[test]
+    fn project_contains_key_checks_path_boundaries() {
+        assert!(project_contains_key("d:/proj", "d:/proj"));
+        assert!(project_contains_key("d:/proj", "d:/proj/docs/readme.md"));
+        assert!(project_contains_key("d:/", "d:/notes.md"));
+        assert!(!project_contains_key("d:/proj", "d:/proj2/readme.md"));
+        assert!(!project_contains_key("d:/proj", "d:/other/readme.md"));
+    }
+
+    #[test]
+    fn find_matching_project_window_prefers_deepest_ancestor_and_respects_ignore() {
+        let mut map = HashMap::new();
+        map.insert("main".to_string(), "d:/work".to_string());
+        map.insert("sub".to_string(), "d:/work/app".to_string());
+        map.insert("other".to_string(), "d:/work/app2".to_string());
+
+        assert_eq!(
+            find_matching_project_window(&map, "d:/work/app/readme.md", true, None).as_deref(),
+            Some("sub")
+        );
+        assert_eq!(
+            find_matching_project_window(&map, "d:/work/app/readme.md", true, Some("sub")).as_deref(),
+            Some("main")
+        );
+        assert_eq!(
+            find_matching_project_window(&map, "d:/work/app", false, None).as_deref(),
+            Some("sub")
+        );
+        assert_eq!(
+            find_matching_project_window(&map, "d:/work/app/docs", false, None),
+            None
+        );
+        assert_eq!(
+            find_matching_project_window(&map, "d:/unrelated/notes.md", true, None),
+            None
+        );
+    }
 }

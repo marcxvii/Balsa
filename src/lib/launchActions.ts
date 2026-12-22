@@ -56,7 +56,11 @@ export async function handleLaunchTargets(targets: LaunchTarget[]): Promise<void
     try {
       if (await api.focusProjectWindow(parent, path)) continue;
     } catch {
-      // fall through to open in this window
+      // fall through to open in a new window (if busy) or this window
+    }
+    if (currentRoot) {
+      await openProjectInNewWindow(parent, path);
+      continue;
     }
     await openProject(parent);
     const root = getState().projectRoot;

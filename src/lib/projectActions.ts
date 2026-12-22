@@ -105,11 +105,14 @@ export async function openProject(rawRoot: string): Promise<void> {
   if (getState().tsAuto) void runTscCheck();
 }
 
-export async function openProjectInNewWindow(rawRoot: string): Promise<boolean> {
+export async function openProjectInNewWindow(
+  rawRoot: string,
+  filePath: string | null = null,
+): Promise<boolean> {
   const root = normalizeRoot(rawRoot);
   if (!root) return false;
   try {
-    await api.openProjectWindow(root);
+    await api.openProjectWindow(root, filePath);
     return true;
   } catch (e) {
     getState().toast(`打开新窗口失败: ${e}`, "error");

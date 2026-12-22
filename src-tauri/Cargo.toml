@@ -1,6 +1,6 @@
 [package]
 name = "balsa"
-version = "0.1.16"
+version = "0.1.17"
 description = "Balsa - lightweight frontend project workbench"
 authors = ["Balsa"]
 edition = "2021"
