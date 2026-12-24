@@ -410,6 +410,14 @@ export function GitPanel() {
             >
               <FolderTree size={14} />
             </button>
+            <button
+              className="ml-1 shrink-0 rounded px-1.5 py-1 text-[12px] text-secondary hover:bg-hover hover:text-danger disabled:opacity-40"
+              title="回滚所有文件的更改，包括未勾选的文件"
+              disabled={!isRepo || busy || gitLoading || !files.length}
+              onClick={() => void doDiscard("all")}
+            >
+              全部回滚
+            </button>
             <div className="relative ml-auto">
               <button
                 className="icon-btn h-6 w-6"

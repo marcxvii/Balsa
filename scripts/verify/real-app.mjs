@@ -186,6 +186,34 @@ async function main() {
       await sleep(120);
     };
 
+    if (process.argv.includes("--discard-all")) {
+      const rollback = `Array.from(document.querySelectorAll('aside button')).find(b => b.textContent === '全部回滚')`;
+      const dialog = `document.querySelector('[role="dialog"]')`;
+      await realClick(`document.querySelector('button[title^="提交 (Alt+2)"]')`);
+      await cdp.waitFor(`!!(${rollback})?.disabled`);
+      writeFiles(repoDir, { "src/a.ts": "modified", "new/新增 文件.ts": "new" });
+      await cdp.waitFor(`document.querySelector('aside').innerText.includes('新增 文件.ts')`);
+      await realClick(`document.querySelector('aside button[title="从提交中排除该文件"]')`);
+      await cdp.waitFor(`!(${rollback}).disabled && !${dialog}`, { label: "ready to discard" });
+      await realClick(rollback);
+      await cdp.waitFor(`!!${dialog}`, { label: "discard confirmation" });
+      await sleep(250);
+      const message = await cdp.evaluate(`${dialog}.innerText`);
+      check("全部回滚包含未勾选文件并说明删除数量", message.includes("全部 2 个文件") && message.includes("1 个新增或未跟踪文件"));
+      await realClick(`${dialog}.querySelector('button')`);
+      check("取消保留两个文件的改动", git(repoDir, ["status", "--porcelain"]).split("\n").length === 2);
+      await cdp.waitFor(`!(${rollback}).disabled && !${dialog}`, { label: "ready to discard" });
+      await realClick(rollback);
+      await cdp.waitFor(`!!${dialog}`, { label: "discard confirmation" });
+      await sleep(250);
+      await realClick(`${dialog}.querySelector('.btn-danger')`);
+      await cdp.waitFor(`document.body.innerText.includes('已撤销 2 个文件的更改')`, { timeoutMs: 5000, label: "discard success" });
+      check("真实仓库回滚后无改动", git(repoDir, ["status", "--porcelain"]) === "");
+      check("干净工作区禁用全部回滚", await cdp.evaluate(`(${rollback}).disabled`));
+      process.exitCode = results.some((r) => !r.pass) ? 1 : 0;
+      return;
+    }
+
     const keyCombo = async (modifiers, key, code, vk) => {
       await cdp.send("Input.dispatchKeyEvent", {
         type: "rawKeyDown",

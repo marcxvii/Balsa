@@ -87,6 +87,9 @@ export const api = {
   gitPush: (root: string) => invoke<GitOpResult>("git_push", { root }),
   gitCommitAndPush: (root: string, message: string, paths: string[] | null, stageAll: boolean, amend = false) =>
     invoke<GitOpResult>("git_commit_and_push", { root, message, paths, stageAll, amend }),
+  gitPreviewDiscardAll: (root: string) =>
+    invoke<[GitStatus["files"], string]>("git_preview_discard_all", { root }),
+  gitDiscardAll: (root: string, token: string) => invoke<GitOpResult>("git_discard_all", { root, token }),
   gitDiscard: (root: string, items: DiscardItem[], expected: RepoSnapshot | null = null) =>
     invoke<GitOpResult>("git_discard", { root, items, expected }),
   gitCheckout: (root: string, target: string, remote = false) =>

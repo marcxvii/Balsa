@@ -352,6 +352,8 @@ pub fn run() {
             git::git_push,
             git::git_commit_and_push,
             git::git_discard,
+            git::git_preview_discard_all,
+            git::git_discard_all,
             git::git_checkout,
             git::git_create_branch,
             git::git_delete_branch,

@@ -265,46 +265,62 @@ function snapshotOf(st: GitStatus): RepoSnapshot {
   };
 }
 
-export async function doDiscard(files: GitFile[]): Promise<void> {
-  const s = getState();
-  const root = s.projectRoot;
-  if (!root || s.gitBusy || files.length === 0) return;
+export async function doDiscard(target: GitFile[] | "all"): Promise<void> {
+  const { projectRoot: root, gitBusy } = getState();
+  if (!root || gitBusy || !target.length) return;
+  const all = target === "all";
+  let files: GitFile[];
   let expected: RepoSnapshot | null = null;
+  let token = "";
   try {
-    expected = snapshotOf(await api.gitStatus(root));
-  } catch {
-    expected = null;
+    if (all) {
+      [files, token] = await api.gitPreviewDiscardAll(root);
+    } else {
+      files = target;
+      expected = snapshotOf(await api.gitStatus(root));
+    }
+  } catch (e) {
+    getState().toast(`无法确认回滚范围：${e}`, "error");
+    return;
   }
-  const untrackedCount = files.filter((f) => f.untracked).length;
-  const names = files.slice(0, 8).map((f) => f.path);
-  const more = files.length > 8 ? `\n… 等共 ${files.length} 个文件` : "";
+  if (getState().projectRoot !== root || getState().gitBusy) return;
+  if (!files.length) {
+    await refreshGit();
+    return;
+  }
+  const removed = files.filter((f) => f.untracked || f.index === "A" || f.worktree === "A" || f.index === "C");
+  const names = [...new Set([...removed, ...files].map((f) => f.path))];
+  const list = names.slice(0, 8).join("\n") + (names.length > 8 ? "\n…" : "");
   const ok = await getState().confirmAction({
-    title: "撤销更改？",
-    message: `将丢弃以下文件的工作区修改，未提交内容无法通过 Git 恢复，如需保留请先自行备份：\n${names.join(
-      "\n",
-    )}${more}${
-      untrackedCount > 0 ? `\n其中 ${untrackedCount} 个未跟踪文件会从磁盘删除。` : ""
-    }\n若确认后仓库状态被外部工具改变，本次操作会被拒绝并要求重新确认。`,
-    confirmLabel: "撤销更改",
+    title: all ? `回滚全部 ${names.length} 个文件？` : "撤销更改？",
+    message: [
+      all ? "将撤销暂存区和工作区的全部更改，包括未勾选的文件。" : "将撤销以下文件的更改。",
+      removed.length ? `其中 ${removed.length} 个新增或未跟踪文件会从磁盘删除。` : "",
+      "未提交的内容可能无法恢复，请先备份需要保留的内容。",
+      list,
+    ].filter(Boolean).join("\n"),
+    confirmLabel: all ? "全部回滚" : "撤销更改",
     danger: true,
   });
-  if (!ok) return;
+  if (!ok || getState().projectRoot !== root || getState().gitBusy) return;
   getState().patch({ gitBusy: "discard" });
   try {
-    const res = await api.gitDiscard(
-      root,
-      files.map((f) => ({ path: f.path, origPath: f.orig_path, untracked: f.untracked })),
-      expected,
-    );
+    const res = all
+      ? await api.gitDiscardAll(root, token)
+      : await api.gitDiscard(
+          root,
+          files.map((f) => ({ path: f.path, origPath: f.orig_path, untracked: f.untracked })),
+          expected,
+        );
     setOutput("撤销更改", res);
     await refreshGit();
     void refreshLoadedDirs();
-    await reloadOpenTabsFromDisk(true);
+    await reloadOpenTabsFromDisk(false);
     void refreshPackages();
     if (getState().tsAuto) void runTscCheck();
     refreshLogIfLoaded();
     if (res.ok) {
-      getState().toast(`已撤销 ${files.length} 个文件的更改`, "success");
+      getState().toast(`已撤销 ${names.length} 个文件的更改`, "success");
     } else {
       showOutputTab();
       getState().toast(res.message || "撤销更改失败", "error");

@@ -140,6 +140,13 @@ fn sv(items: &[&str]) -> Vec<String> {
 }
 
 async fn run_git(root: &Path, args: &[String]) -> Result<GitOut, String> {
+    run_git_input(root, args, None).await
+}
+
+async fn run_git_input(root: &Path, args: &[String], input: Option<Vec<u8>>) -> Result<GitOut, String> {
+    use std::process::Stdio;
+    use tokio::io::AsyncWriteExt;
+
     let mut cmd = Command::new("git");
     cmd.current_dir(root)
         .args([
@@ -154,12 +161,23 @@ async fn run_git(root: &Path, args: &[String]) -> Result<GitOut, String> {
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_PAGER", "cat")
         .env("LC_ALL", "C")
-        .stdin(std::process::Stdio::null());
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     hide_console_tokio(&mut cmd);
-    let output = cmd
-        .output()
-        .await
+    let mut child = cmd.spawn()
         .map_err(|e| format!("无法执行 git 命令，请确认已安装 Git 并加入 PATH: {}", e))?;
+    let stdin = child.stdin.take();
+    let (written, output) = tokio::join!(async move {
+        if let (Some(mut pipe), Some(data)) = (stdin, input) {
+            pipe.write_all(&data).await?;
+        }
+        Ok::<_, std::io::Error>(())
+    }, child.wait_with_output());
+    let output = output.map_err(|e| e.to_string())?;
+    if output.status.success() {
+        written.map_err(|e| e.to_string())?;
+    }
     Ok(GitOut {
         success: output.status.success(),
         stdout: decode_output(&output.stdout),
@@ -417,7 +435,7 @@ async fn conflict_snapshot(root: &Path) -> (Option<String>, Vec<String>) {
     (operation, set.into_iter().collect())
 }
 
-async fn status_details(root: &Path) -> Result<GitStatus, String> {
+async fn status_raw(root: &Path) -> Result<GitOut, String> {
     if !root.is_dir() {
         return Err(format!("项目目录不存在: {}", root.display()));
     }
@@ -433,6 +451,11 @@ async fn status_details(root: &Path) -> Result<GitStatus, String> {
         ]),
     )
     .await?;
+    Ok(out)
+}
+
+async fn status_details(root: &Path) -> Result<GitStatus, String> {
+    let out = status_raw(root).await?;
     if !out.success {
         let lower = out.stderr.to_ascii_lowercase();
         if lower.contains("not a git repository") {
@@ -866,6 +889,115 @@ pub struct DiscardItem {
     pub orig_path: Option<String>,
     #[serde(default)]
     pub untracked: bool,
+}
+
+// Bind confirmation to Git's index object IDs and worktree metadata, even
+// when another edit would leave the same porcelain status letter.
+async fn discard_plan(root: &Path) -> Result<(GitStatus, String), String> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    let prefix = run_git(root, &sv(&["rev-parse", "--show-prefix"])).await?;
+    if !prefix.success {
+        return Err(combined(&prefix));
+    }
+    if !prefix.stdout.trim_end_matches(['\r', '\n']).is_empty() {
+        return Err("请先打开 Git 仓库根目录，再执行全部回滚。".into());
+    }
+    let out = status_raw(root).await?;
+    if !out.success {
+        return Err(combined(&out));
+    }
+    let st = parse_status_porcelain(&out.stdout);
+    if detect_operation(root).await.is_some() || st.files.iter().any(|f| f.conflicted) {
+        return Err("请先完成或中止当前 Git 操作，再全部回滚。".into());
+    }
+    let upstream = rev_parse_opt(root, "@{u}").await;
+    tokio::task::spawn_blocking({
+        let root = root.to_owned();
+        move || {
+            let mut hash = DefaultHasher::new();
+            root.hash(&mut hash);
+            out.stdout_bytes.hash(&mut hash);
+            upstream.hash(&mut hash);
+            for file in &st.files {
+                for name in std::iter::once(&file.path).chain(&file.orig_path) {
+                    match fs::symlink_metadata(root.join(name)) {
+                        Ok(meta) if meta.is_dir() => return Err(format!("无法安全回滚目录：{}", name)),
+                        Ok(meta) => {
+                            meta.len().hash(&mut hash);
+                            meta.modified().map_err(|e| e.to_string())?.hash(&mut hash);
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None::<u64>.hash(&mut hash),
+                        Err(e) => return Err(format!("{}: {}", name, e)),
+                    }
+                }
+            }
+            Ok((st, hash.finish().to_string()))
+        }
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn git_preview_discard_all(root: String) -> Result<(Vec<GitFile>, String), String> {
+    let (st, token) = discard_plan(Path::new(&root)).await?;
+    Ok((st.files, token))
+}
+
+#[tauri::command]
+pub async fn git_discard_all(root: String, token: String) -> Result<GitOpResult, String> {
+    let path = Path::new(&root);
+    let _lock = crate::state::shared_git_locks().acquire(path).await;
+    let (st, current) = discard_plan(path).await?;
+    if token != current {
+        return Ok(GitOpResult {
+            message: Some("仓库或文件已发生变化，请重新确认回滚范围。".into()),
+            ..Default::default()
+        });
+    }
+
+    // Restore both sides of renames together. A staged deletion may also
+    // appear as untracked at the same path: keep the restored HEAD file.
+    let tracked: BTreeSet<_> = st.files.iter().filter(|f| !f.untracked)
+        .flat_map(|f| std::iter::once(&f.path).chain(&f.orig_path)).collect();
+    let mut log = String::new();
+    if !tracked.is_empty() {
+        let mut args = if st.head.is_some() {
+            sv(&["--literal-pathspecs", "restore", "--source=HEAD", "--staged", "--worktree"])
+        } else {
+            sv(&["--literal-pathspecs", "rm", "-f"])
+        };
+        args.extend(sv(&["--pathspec-from-file=-", "--pathspec-file-nul"]));
+        let mut input = Vec::new();
+        for name in &tracked {
+            input.extend_from_slice(name.as_bytes());
+            input.push(0);
+        }
+        let out = run_git_input(path, &args, Some(input)).await?;
+        log.push_str(&format!("$ git {}\n{}\n", args.join(" "), combined(&out)));
+        if !out.success {
+            return Ok(GitOpResult {
+                output: log,
+                message: Some("回滚失败，请查看 Git 输出。".into()),
+                ..Default::default()
+            });
+        }
+    }
+    let mut ok = true;
+    for f in st.files.iter().filter(|f| f.untracked && !tracked.contains(&f.path)) {
+        match fs::remove_file(path.join(&f.path)) {
+            Ok(()) => log.push_str(&format!("已删除未跟踪文件 {}\n", f.path)),
+            Err(e) => {
+                ok = false;
+                log.push_str(&format!("删除 {} 失败: {}\n", f.path, e));
+            }
+        }
+    }
+    Ok(GitOpResult {
+        ok,
+        output: log,
+        message: (!ok).then(|| "部分文件回滚失败，请查看 Git 输出。".into()),
+        ..Default::default()
+    })
 }
 
 #[tauri::command]

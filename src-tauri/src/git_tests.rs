@@ -1476,3 +1476,53 @@ async fn log_refs_tags_remote_branches_and_pagination_bounds() {
     assert!(branches.branches.iter().any(|b| b.name == "feature/x" && !b.remote && !b.current));
     assert!(branches.branches.iter().any(|b| b.name == "origin/feature/x" && b.remote));
 }
+
+#[tokio::test]
+async fn discard_all_restores_index_and_worktree_and_preserves_ignored_files() {
+    let fx = fixture("discard-all");
+    let dir = &fx.local;
+    let root = root_str(dir);
+    write(dir, ".gitignore", "*.cache\n");
+    write(dir, "old.txt", "original");
+    write(dir, "deleted.txt", "deleted");
+    write(dir, "edit.txt", "before");
+    commit_all(dir, "base");
+    git(dir, &["mv", "old.txt", "new.txt"]);
+    git(dir, &["rm", "deleted.txt"]);
+    write(dir, "deleted.txt", "replacement");
+    write(dir, "added.txt", "added");
+    git(dir, &["add", "added.txt"]);
+    write(dir, "edit.txt", "after");
+    write(dir, "sub/中文 文件.txt", "new");
+    write(dir, "sub/keep.cache", "ignored");
+    let (_, stale) = git_preview_discard_all(root.clone()).await.unwrap();
+    write(dir, "edit.txt", "external edit");
+    assert!(!git_discard_all(root.clone(), stale).await.unwrap().ok);
+    assert_eq!(read(dir, "edit.txt"), "external edit");
+    assert!(dir.join("added.txt").exists());
+    let (_, token) = git_preview_discard_all(root.clone()).await.unwrap();
+    let res = git_discard_all(root, token).await.unwrap();
+    assert!(res.ok, "{}", res.output);
+    assert_eq!(read(dir, "old.txt"), "original");
+    assert_eq!(read(dir, "deleted.txt"), "deleted");
+    assert_eq!(read(dir, "edit.txt"), "before");
+    assert_eq!(read(dir, "sub/keep.cache"), "ignored");
+    assert!(git(dir, &["status", "--porcelain"]).is_empty());
+}
+
+#[tokio::test]
+async fn discard_all_before_first_commit_and_nested_repo_guard() {
+    let fx = fixture("discard-initial");
+    let dir = &fx.local;
+    let root = root_str(dir);
+    write(dir, "first.txt", "added");
+    git(dir, &["add", "first.txt"]);
+    write(dir, "second.txt", "new");
+    let (_, token) = git_preview_discard_all(root.clone()).await.unwrap();
+    assert!(git_discard_all(root.clone(), token).await.unwrap().ok);
+    assert!(git(dir, &["status", "--porcelain"]).is_empty());
+    git(dir, &["init", "nested"]);
+    write(dir, "nested/important", "keep");
+    assert!(git_preview_discard_all(root).await.is_err());
+    assert_eq!(read(dir, "nested/important"), "keep");
+}
