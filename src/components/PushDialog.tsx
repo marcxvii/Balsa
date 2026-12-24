@@ -175,7 +175,7 @@ export function PushDialog() {
   if (!dialog.open) return null;
 
   const busy = !!gitBusy;
-  const canPush = !dialog.loading && !busy;
+  const canPush = !busy && !dialog.loading && !dialog.error && dialog.commits.length > 0;
 
   return (
     <div className="fixed inset-0 z-[75] flex items-center justify-center bg-black/45 p-4">
@@ -220,6 +220,7 @@ export function PushDialog() {
             </div>
           ) : (
             <>
+              {dialog.notice && <div className="mt-3 text-[12.5px] text-secondary">{dialog.notice}</div>}
               {dialog.commits.length > 0 && (
                 <div className="mt-2.5 space-y-0.5">
                   {dialog.commits.map((c, i) => (
@@ -229,7 +230,7 @@ export function PushDialog() {
                   ))}
                 </div>
               )}
-              <div className="mt-2.5 min-h-[120px] rounded-md border border-border/70 bg-panel px-1 py-1.5">
+              {dialog.commits.length > 0 && <div className="mt-2.5 min-h-[120px] rounded-md border border-border/70 bg-panel px-1 py-1.5">
                 {dialog.files.length === 0 ? (
                   <div className="px-2 py-4 text-[12px] text-muted">没有可预览的文件变更</div>
                 ) : (
@@ -240,7 +241,7 @@ export function PushDialog() {
                     toggle={(key) => setCollapsed((c) => ({ ...c, [key]: !c[key] }))}
                   />
                 )}
-              </div>
+              </div>}
             </>
           )}
         </div>
@@ -279,7 +280,7 @@ export function PushDialog() {
             </button>
             <button
               className="btn btn-primary btn-sm pl-3 pr-2"
-              disabled={!canPush || dialog.loading}
+              disabled={!canPush}
               onClick={() => void confirmPushDialog()}
               title="推送（P）"
             >

@@ -118,8 +118,19 @@ async function main() {
     await waitIdle(page, 800);
     r.check("提交并推送后远端包含新文件", git(remote, ["show", "main:src/new.ts"]).includes("fresh"));
 
+    const preview = page.getByRole("dialog", { name: "推送提交" });
+    const pushButton = preview.locator('button:has-text("推送(P)")');
+    const checkPreview = async (label, message, enabled, excluded) => {
+      await page.locator('button[title*="推送…"]').click();
+      await preview.getByText(message, { exact: false }).first().waitFor({ timeout: 8000 });
+      r.check(label, (await pushButton.isEnabled()) === enabled && !(await preview.innerText()).includes(excluded));
+      await preview.locator('button:has-text("取消")').click();
+    };
+    await checkPreview("同步后不再显示上次提交且禁止重复推送", "已与远程跟踪分支同步", false, "add new file");
+
     // --- independent push ---
     commitFile(local, "src/third.ts", "export const third = 3;\n", "third commit");
+    await checkPreview("打开时重新读取外部提交且只显示新增提交", "third commit", true, "add new file");
     await page.locator('button[title="刷新 Git 状态"]').click();
     await waitIdle(page, 600);
     r.check("独立提交后顶栏显示领先 1", (await page.locator('span[title="领先远端 1 个提交"]').count()) > 0);
@@ -141,6 +152,8 @@ async function main() {
     await waitForText(page, "Fetch 完成", 10000);
     await waitIdle(page, 800);
     r.check("Fetch 后顶栏显示落后远端 1", (await page.locator('span[title="落后远端 1 个提交"]').count()) > 0);
+
+    await checkPreview("仅落后时不显示已推送提交", "当前分支落后于上游", false, "third commit");
 
     // --- pull merge ---
     await page.locator('button[title*="更新项目"]').click();
@@ -173,6 +186,8 @@ async function main() {
     await waitForText(page, "已创建分支 feature/demo", 10000);
     await waitIdle(page, 800);
     r.check("新建分支并签出成功", git(local, ["rev-parse", "--abbrev-ref", "HEAD"]) === "feature/demo");
+
+    await checkPreview("未关联上游的新分支仍可首次推送", "尚未关联上游分支", true, "已与远程跟踪分支同步");
 
     // checkout back to main
     await page.locator('button[title*="当前分支：feature/demo"]').click();

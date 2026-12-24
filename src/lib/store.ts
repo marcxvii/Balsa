@@ -32,6 +32,7 @@ export interface PushDialogState {
   mode: "push" | "commit-push";
   loading: boolean;
   error: string | null;
+  notice: string | null;
   commits: CommitInfo[];
   files: CommitFile[];
   branch: string;
@@ -45,6 +46,7 @@ export const closedPushDialog: PushDialogState = {
   mode: "push",
   loading: false,
   error: null,
+  notice: null,
   commits: [],
   files: [],
   branch: "",

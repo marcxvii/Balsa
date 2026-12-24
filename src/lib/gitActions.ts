@@ -145,8 +145,9 @@ export function closePushDialog(): void {
 export async function openPushDialog(mode: PushDialogState["mode"] = "push"): Promise<void> {
   const s = getState();
   const root = s.projectRoot;
-  const st = s.gitStatus;
-  if (!root || !st?.is_repo || s.gitBusy) return;
+  if (!root || s.gitBusy || s.pushDialog.open) return;
+  const st = mode === "push" ? await refreshGit() : s.gitStatus;
+  if (!st?.is_repo || getState().projectRoot !== root || getState().gitBusy || getState().pushDialog.open) return;
   const branch = st.branch ?? "";
   const remote = st.remote_name ?? "origin";
   const targetBranch = st.upstream && st.upstream.includes("/") ? st.upstream.split("/").slice(1).join("/") : branch;
@@ -198,7 +199,7 @@ export async function openPushDialog(mode: PushDialogState["mode"] = "push"): Pr
     return;
   }
 
-  if (!branch) {
+  if (!branch || !st.head) {
     getState().toast("当前处于分离头指针状态或尚无提交，无法 Push", "info");
     return;
   }
@@ -216,8 +217,9 @@ export async function openPushDialog(mode: PushDialogState["mode"] = "push"): Pr
     },
   });
   try {
-    const ahead = Math.max(1, Math.min(st.ahead || 1, 20));
-    const commits = await api.gitLog(root, { branch, limit: ahead });
+    // Pin both ends to the refreshed status, including when the branch is behind.
+    const range = st.upstream_sha ? `${st.upstream_sha}..${st.head}` : st.head;
+    const commits = await api.gitLog(root, { branch: range, limit: 20 });
     const details = await Promise.all(
       commits.slice(0, 4).map((c) => api.gitShowCommit(root, c.hash).catch(() => null)),
     );
@@ -229,7 +231,14 @@ export async function openPushDialog(mode: PushDialogState["mode"] = "push"): Pr
         if (!files.some((x) => x.path === f.path)) files.push(f);
       }
     }
-    patchPushDialog({ loading: false, commits, files });
+    patchPushDialog({
+      loading: false, commits, files,
+      notice: !st.upstream_sha
+        ? "尚未关联上游分支，以下为本地最近的提交。"
+        : commits.length === 0
+          ? st.head === st.upstream_sha ? "已与远程跟踪分支同步" : "当前分支落后于上游，没有待推送的提交"
+          : null,
+    });
   } catch (e) {
     if (getState().projectRoot !== root || !getState().pushDialog.open) return;
     patchPushDialog({ loading: false, error: String(e) });
@@ -238,7 +247,7 @@ export async function openPushDialog(mode: PushDialogState["mode"] = "push"): Pr
 
 export async function confirmPushDialog(): Promise<void> {
   const d = getState().pushDialog;
-  if (!d.open || getState().gitBusy) return;
+  if (!d.open || d.loading || d.error || !d.commits.length || getState().gitBusy) return;
   const mode = d.mode;
   getState().patch({ pushDialog: { ...closedPushDialog } });
   if (mode === "commit-push") await doCommit(true);
