@@ -171,7 +171,7 @@ function writeFileImpl(root, rel, content, eol, bom, expectedMtime) {
       current = null;
     }
     if (current !== expectedMtime) {
-      throw new Error(`文件冲突：${n} 已在磁盘上被外部修改，请选择载入磁盘版本或强制覆盖保存`);
+      throw new Error(`文件冲突：${n} 已在磁盘上被外部修改`);
     }
   }
   fs.mkdirSync(path.dirname(abs), { recursive: true });

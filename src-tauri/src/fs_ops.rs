@@ -224,7 +224,7 @@ fn write_file_impl(
         let current = fs::metadata(&abs).map(|m| mtime_millis(&m)).ok();
         if current != Some(expected) {
             return Err(format!(
-                "{}{} 已在磁盘上被外部修改，请选择载入磁盘版本或强制覆盖保存",
+                "{}{} 已在磁盘上被外部修改",
                 CONFLICT_PREFIX, rel
             ));
         }
@@ -687,7 +687,7 @@ mod tests {
         assert!(err.starts_with(CONFLICT_PREFIX), "{}", err);
         assert_eq!(fs::read_to_string(td.0.join("a.ts")).unwrap(), "external-change");
 
-        // None skips the check (used by explicit force overwrite).
+        // None skips the check (explicit force save; normal saves reload from disk on conflict).
         write_file_impl(&root, "a.ts", "forced", Some("lf"), false, None).unwrap();
         assert_eq!(fs::read_to_string(td.0.join("a.ts")).unwrap(), "forced");
 

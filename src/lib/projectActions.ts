@@ -1,7 +1,7 @@
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { api } from "./api";
 import { clearEditorCache } from "./cm";
-import { basename, cancelAllAutoSaves, normalizePath, reloadTabFromDisk, scheduleTreeRefresh } from "./fileActions";
+import { basename, cancelAllAutoSaves, normalizePath, reloadOpenTabsFromDisk, reloadTabFromDisk, scheduleTreeRefresh } from "./fileActions";
 import { invalidateGitRequests, resetGitState, scheduleGitRefresh, scheduleLogRefresh } from "./gitActions";
 import { invalidatePackageRequests, refreshPackages } from "./packagesActions";
 import { terminalManager } from "./terminals";
@@ -234,7 +234,27 @@ function handleFsChanged(payload: { paths?: string[]; git?: boolean }): void {
   for (const id of reloadIds) void reloadTabFromDisk(id, false);
 }
 
+let lastFocusSyncAt = 0;
+let focusSyncRegistered = false;
+
+// 窗口重新聚焦/可见时兜底全量重读已打开文件：监听事件可能遗漏（休眠、原子替换等），磁盘内容始终为准。
+function syncTabsFromDiskOnFocus(): void {
+  if (typeof document !== "undefined" && document.hidden) return;
+  const now = Date.now();
+  if (now - lastFocusSyncAt < 1000) return;
+  lastFocusSyncAt = now;
+  void reloadOpenTabsFromDisk(false);
+}
+
+function ensureFocusSync(): void {
+  if (focusSyncRegistered || typeof window === "undefined") return;
+  focusSyncRegistered = true;
+  window.addEventListener("focus", syncTabsFromDiskOnFocus);
+  document.addEventListener("visibilitychange", syncTabsFromDiskOnFocus);
+}
+
 async function ensureFsListener(): Promise<void> {
+  ensureFocusSync();
   if (fsListening) return;
   if (fsStartPromise) {
     await fsStartPromise;

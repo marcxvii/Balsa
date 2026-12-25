@@ -71,11 +71,6 @@ export interface EditorTab {
   rev: number;
   loading: boolean;
   error: string | null;
-  externalChange: boolean;
-  externalContent: string | null;
-  externalEol: Eol | null;
-  externalBom: boolean | null;
-  externalMtime: number | null;
   bom: boolean;
   eol: Eol;
   diff: DiffResult | null;

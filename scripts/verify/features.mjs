@@ -201,7 +201,7 @@ async function main() {
     await backend.emitEvent("fs-changed", { paths: [path.join(root, "src/other.ts")], git: false });
     await waitIdle(page, 700);
     r.check("外部修改未编辑文件自动热刷新", (await page.locator(".cm-content").innerText()).includes("export const other = 3;"));
-    // external edit while dirty -> conflict banner, not silent overwrite
+    // external edit while dirty -> disk always wins: auto-refresh, no prompt banner
     await page.locator(".cm-content").click();
     await page.keyboard.press("Control+End");
     await page.keyboard.type(" // local edit");
@@ -210,14 +210,10 @@ async function main() {
     await backend.emitEvent("fs-changed", { paths: [path.join(root, "src/other.ts")], git: false });
     await waitIdle(page, 700);
     const bannerText = await page.locator("main").innerText();
-    r.check("外部修改已编辑文件显示冲突提示", bannerText.includes("该文件已在磁盘上被修改") && bannerText.includes("载入磁盘版本") && bannerText.includes("强制覆盖保存"));
-    r.check("冲突时不静默覆盖用户编辑", (await page.locator(".cm-content").innerText()).includes("local edit"));
-    // accept disk version
-    await page.locator('button:has-text("载入磁盘版本")').click();
-    await waitIdle(page, 500);
-    r.check("载入磁盘版本后编辑器更新", (await page.locator(".cm-content").innerText()).includes("export const other = 4;"));
+    r.check("外部修改已编辑文件自动刷新到磁盘最新版", (await page.locator(".cm-content").innerText()).includes("export const other = 4;") && !(await page.locator(".cm-content").innerText()).includes("local edit"));
+    r.check("外部修改不再显示冲突提示条", !bannerText.includes("该文件已在磁盘上被修改") && !bannerText.includes("载入磁盘版本") && !bannerText.includes("强制覆盖保存"));
 
-    // save conflict detection: external write changes mtime, then Ctrl+S must surface conflict
+    // save conflict: external write changes mtime; autosave suppression + Ctrl+S must sync to disk silently
     await page.locator(".cm-content").click();
     await page.keyboard.press("Control+End");
     await page.keyboard.type(" // mine");
@@ -225,9 +221,10 @@ async function main() {
     // external write WITHOUT watcher event to force save-time mtime check
     writeFiles(root, { "src/other.ts": "export const other = 5;\n" });
     await page.keyboard.press("Control+s");
-    await waitIdle(page, 900);
+    await waitIdle(page, 1400);
     const afterSaveText = await page.locator("main").innerText();
-    r.check("保存前校验磁盘版本并提示冲突", afterSaveText.includes("文件冲突：") || afterSaveText.includes("该文件已在磁盘上被修改"));
+    r.check("保存遇外部修改自动刷新到磁盘最新版且不覆盖磁盘", (await page.locator(".cm-content").innerText()).includes("export const other = 5;") && fs.readFileSync(path.join(root, "src/other.ts"), "utf8") === "export const other = 5;\n");
+    r.check("保存冲突不再弹提示条或错误 toast", !afterSaveText.includes("文件冲突：") && !afterSaveText.includes("该文件已在磁盘上被修改"));
 
     // --- saving a file in the editor refreshes git working-tree status without .git events ---
     await closeCurrentProject(page);

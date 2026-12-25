@@ -42,11 +42,6 @@ function makeFileTab(id: string, path: string, line: number | null, column: numb
     rev: 0,
     loading: true,
     error: null,
-    externalChange: false,
-    externalContent: null,
-    externalEol: null,
-    externalBom: null,
-    externalMtime: null,
     bom: false,
     eol: "lf",
     diff: null,
@@ -125,11 +120,6 @@ export function openDiffTab(
       rev: 0,
       loading: false,
       error: null,
-      externalChange: false,
-      externalContent: null,
-      externalEol: null,
-      externalBom: null,
-      externalMtime: null,
       bom: false,
       eol: "lf",
       diff,
@@ -150,6 +140,7 @@ export async function saveTab(tabId: string, force = false, silent = false): Pro
   if (!tab.editMode) return false;
   if (tab.loading || tab.error) return false;
   const contentToSave = latest ?? tab.content;
+  const revAtStart = tab.rev;
   try {
     const res = await api.writeFile(
       root,
@@ -159,6 +150,12 @@ export async function saveTab(tabId: string, force = false, silent = false): Pro
       tab.bom,
       force ? null : tab.mtime,
     );
+    const curAfter = getState().tabs.find((t) => t.id === tabId);
+    if (!curAfter || getState().projectRoot !== root) return false;
+    if (curAfter.rev !== revAtStart) {
+      // 保存期间磁盘版本已刷新（rev 变化），不要用本次保存的旧快照覆盖新状态。
+      return true;
+    }
     const after = flushTab(tabId);
     const latestAfter = after ?? contentToSave;
     const stillDirty = latestAfter !== contentToSave;
@@ -167,11 +164,6 @@ export async function saveTab(tabId: string, force = false, silent = false): Pro
       savedContent: contentToSave,
       dirty: stillDirty,
       mtime: res.mtime,
-      externalChange: false,
-      externalContent: null,
-      externalEol: null,
-      externalBom: null,
-      externalMtime: null,
       error: null,
     });
     markEditorTabDirty(tabId, stillDirty);
@@ -184,23 +176,9 @@ export async function saveTab(tabId: string, force = false, silent = false): Pro
   } catch (e) {
     const msg = String(e);
     if (msg.includes("文件冲突：")) {
-      try {
-        const disk = await api.readFile(root, tab.path);
-        const cur = getState().tabs.find((t) => t.id === tabId);
-        if (cur && getState().projectRoot === root) {
-          getState().patchTab(tabId, {
-            externalChange: true,
-            externalContent: disk.content,
-            externalEol: disk.eol === "crlf" ? "crlf" : "lf",
-            externalBom: disk.bom,
-            externalMtime: disk.mtime,
-            error: null,
-          });
-        }
-      } catch {
-        // 磁盘文件可能已被删除，保留原始冲突提示
-      }
-      getState().toast(msg, "error");
+      // 磁盘版本已更新：取消待触发的自动保存，直接同步到磁盘最新内容，不再提示用户二选一。
+      cancelAutoSave(tabId);
+      void reloadTabFromDisk(tabId, true);
       return false;
     }
     getState().toast(msg, "error");
@@ -227,8 +205,6 @@ async function runAutoSave(tabId: string): Promise<void> {
   const tab = getState().tabs.find((t) => t.id === tabId);
   if (!root || !tab || tab.kind !== "file") return;
   if (tab.loading || tab.error || !tab.editMode || !tab.dirty) return;
-  // 外部修改冲突时停止自动保存，等待用户明确选择载入或强制覆盖
-  if (tab.externalChange) return;
   if (saveInFlight.has(tabId)) {
     scheduleAutoSave(tabId);
     return;
@@ -237,7 +213,7 @@ async function runAutoSave(tabId: string): Promise<void> {
   try {
     const saved = await saveTab(tabId, false, true);
     const after = getState().tabs.find((t) => t.id === tabId);
-    if (saved && after?.dirty && !after.externalChange) scheduleAutoSave(tabId);
+    if (saved && after?.dirty) scheduleAutoSave(tabId);
   } finally {
     saveInFlight.delete(tabId);
   }
@@ -280,7 +256,8 @@ export function toggleEditMode(tabId: string): void {
   getState().patchTab(tabId, { editMode: !tab.editMode });
 }
 
-export async function reloadTabFromDisk(tabId: string, force = false): Promise<void> {
+// 磁盘文件永远是最新版本：外部改动直接覆盖标签内容，不再弹出询问。_force 仅为兼容既有调用方保留。
+export async function reloadTabFromDisk(tabId: string, _force = false): Promise<void> {
   const s = getState();
   const root = s.projectRoot;
   if (!root) return;
@@ -292,7 +269,6 @@ export async function reloadTabFromDisk(tabId: string, force = false): Promise<v
     if (!cur || getState().projectRoot !== root) return;
     const eol = res.eol === "crlf" ? "crlf" : "lf";
     const latest = flushTab(tabId) ?? cur.content;
-    const dirty = latest !== cur.savedContent;
     if (res.content === latest) {
       getState().patchTab(tabId, {
         content: latest,
@@ -302,15 +278,15 @@ export async function reloadTabFromDisk(tabId: string, force = false): Promise<v
         eol,
         bom: res.bom,
         error: null,
-        externalChange: false,
-        externalContent: null,
-        externalEol: null,
-        externalBom: null,
-        externalMtime: null,
         loading: false,
       });
       markEditorTabDirty(tabId, false);
-    } else if (!dirty || force) {
+    } else if (res.content === cur.savedContent) {
+      // 磁盘内容与上次保存一致（自身写入的监听回响或仅 mtime 变化），不打扰正在编辑的内容与光标。
+      getState().patchTab(tabId, { mtime: res.mtime, loading: false });
+    } else {
+      // 外部新版本：先取消该标签待触发的自动保存，防止旧内容反向覆盖刚同步的磁盘文件。
+      cancelAutoSave(tabId);
       getState().patchTab(tabId, {
         content: res.content,
         savedContent: res.content,
@@ -320,34 +296,9 @@ export async function reloadTabFromDisk(tabId: string, force = false): Promise<v
         bom: res.bom,
         rev: cur.rev + 1,
         error: null,
-        externalChange: false,
-        externalContent: null,
-        externalEol: null,
-        externalBom: null,
-        externalMtime: null,
         loading: false,
       });
       markEditorTabDirty(tabId, false);
-    } else if (res.content === cur.savedContent) {
-      // 磁盘内容与上次保存一致（多为自身写入触发的监听回响），用户又继续输入了，不算外部冲突
-      getState().patchTab(tabId, {
-        mtime: res.mtime,
-        externalChange: false,
-        externalContent: null,
-        externalEol: null,
-        externalBom: null,
-        externalMtime: null,
-        loading: false,
-      });
-    } else {
-      getState().patchTab(tabId, {
-        externalChange: true,
-        externalContent: res.content,
-        externalEol: eol,
-        externalBom: res.bom,
-        externalMtime: res.mtime,
-        error: null,
-      });
     }
   } catch (e) {
     const cur = getState().tabs.find((t) => t.id === tabId);
@@ -361,36 +312,6 @@ export async function reloadOpenTabsFromDisk(force = false): Promise<void> {
     .tabs.filter((t) => t.kind === "file")
     .map((t) => t.id);
   await Promise.all(ids.map((id) => reloadTabFromDisk(id, force)));
-}
-
-export function acceptExternalVersion(tabId: string): void {
-  const tab = getState().tabs.find((t) => t.id === tabId);
-  if (!tab || tab.externalContent == null) return;
-  getState().patchTab(tabId, {
-    content: tab.externalContent,
-    savedContent: tab.externalContent,
-    dirty: false,
-    mtime: tab.externalMtime ?? tab.mtime,
-    bom: tab.externalBom ?? tab.bom,
-    externalContent: null,
-    externalEol: null,
-    externalBom: null,
-    externalMtime: null,
-    externalChange: false,
-    eol: tab.externalEol ?? tab.eol,
-    rev: tab.rev + 1,
-  });
-  markEditorTabDirty(tabId, false);
-}
-
-export function dismissExternalChange(tabId: string): void {
-  getState().patchTab(tabId, {
-    externalChange: false,
-    externalContent: null,
-    externalEol: null,
-    externalBom: null,
-    externalMtime: null,
-  });
 }
 
 let fileListPromise: Promise<void> | null = null;

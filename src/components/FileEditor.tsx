@@ -26,12 +26,9 @@ import {
   type EditorCallbacks,
 } from "../lib/cm";
 import {
-  acceptExternalVersion,
   basename,
-  dismissExternalChange,
   isMarkdownPath,
   normalizePath,
-  reloadTabFromDisk,
   saveTab,
   scheduleAutoSave,
   toggleEditMode,
@@ -122,11 +119,15 @@ export function FileEditor({ tab, detached }: { tab: EditorTab | null; detached:
         if (suppressRef.current) return;
         const id = currentTabIdRef.current;
         if (!id) return;
-        markEditorTabDirty(id, true);
         const s = getState();
         const cur = s.tabs.find((t) => t.id === id);
-        if (cur && !cur.dirty) s.patchTab(id, { dirty: true });
-        if (cur && cur.editMode && !cur.externalChange) scheduleAutoSave(id);
+        if (!cur) return;
+        // 按当前文档与已保存内容是否一致判定脏状态：输了又删回 / 撤销回原文不算未保存。
+        const doc = flushTab(id);
+        const dirty = doc == null ? true : doc !== cur.savedContent;
+        markEditorTabDirty(id, dirty);
+        if (cur.dirty !== dirty) s.patchTab(id, { dirty });
+        if (dirty && cur.editMode) scheduleAutoSave(id);
       },
       onUpdate: (state) => {
         const id = currentTabIdRef.current;
@@ -473,11 +474,6 @@ export function FileEditor({ tab, detached }: { tab: EditorTab | null; detached:
         content: still.savedContent,
         dirty: false,
         rev: still.rev + 1,
-        externalChange: false,
-        externalContent: null,
-        externalEol: null,
-        externalBom: null,
-        externalMtime: null,
       });
       markEditorTabDirty(id, false);
     } else {
@@ -588,36 +584,6 @@ export function FileEditor({ tab, detached }: { tab: EditorTab | null; detached:
         }
       }}
     >
-      {tab?.externalChange && tabId && (
-        <div className="flex shrink-0 items-center gap-2 border-b border-warn/40 bg-warn-bg px-3 py-1.5 text-[12px] text-warn select-none">
-          <TriangleAlert size={14} className="shrink-0" />
-          <span className="min-w-0 flex-1 truncate">该文件已在磁盘上被修改，而当前标签有未保存的编辑。</span>
-          <button
-            className="btn btn-xs"
-            onClick={() => acceptExternalVersion(tabId)}
-            title="用磁盘上的新内容覆盖当前编辑器内容"
-          >
-            载入磁盘版本
-          </button>
-          <button
-            className="btn btn-xs btn-primary"
-            onClick={() => void saveTab(tabId, true)}
-            title="用当前编辑器内容覆盖磁盘上的外部修改"
-          >
-            强制覆盖保存
-          </button>
-          <button
-            className="btn btn-xs btn-ghost"
-            onClick={() => void reloadTabFromDisk(tabId, true)}
-            title="重新读取磁盘内容并放弃当前编辑"
-          >
-            重新加载
-          </button>
-          <button className="btn btn-xs btn-ghost" onClick={() => dismissExternalChange(tabId)}>
-            保留我的编辑
-          </button>
-        </div>
-      )}
       <div className="relative flex min-h-0 flex-1 flex-col">
         <div className={showEditor ? "relative min-h-0 flex-1 overflow-hidden" : "hidden"}>
           <div ref={hostRef} className="absolute inset-0 overflow-hidden" />

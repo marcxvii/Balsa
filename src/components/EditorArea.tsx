@@ -32,7 +32,6 @@ function TabItem({ tab, active }: { tab: EditorTab; active: boolean }) {
       )}
       <span className="max-w-[180px] truncate">{tab.title}</span>
       {tab.kind === "diff" && <span className="badge badge-muted h-[15px] px-1 text-[9.5px]">Diff</span>}
-      {tab.externalChange && <span className="h-1.5 w-1.5 rounded-full bg-warn" title="磁盘上有更新" />}
       {dirty && <span className="h-1.5 w-1.5 rounded-full bg-accent" title="未保存" />}
       <button
         className={`icon-btn h-5 w-5 shrink-0 ${active ? "opacity-100" : "opacity-0 group-hover:opacity-100"}`}

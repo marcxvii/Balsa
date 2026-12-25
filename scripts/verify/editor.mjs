@@ -318,10 +318,7 @@ async function main() {
     await waitIdle(page, 2200);
     const conflictShot = await page.locator("main").innerText();
     r.check("自动保存遇到磁盘外部修改不静默覆盖", fs.readFileSync(path.join(root, "src/main.ts"), "utf8") === "export const external = 1;\n");
-    r.check("自动保存遇外部修改显示冲突横幅", conflictShot.includes("该文件已在磁盘上被修改"));
-    await page.locator('button:has-text("强制覆盖保存")').click();
-    await waitIdle(page, 800);
-    r.check("确认强制覆盖后写入编辑器内容", fs.readFileSync(path.join(root, "src/main.ts"), "utf8").includes("autosave-mine more"));
+    r.check("自动保存遇外部修改自动刷新到磁盘最新版且无冲突横幅", (await page.locator(".cm-content").innerText()).includes("export const external = 1;") && !conflictShot.includes("该文件已在磁盘上被修改"));
     // CRLF roundtrip
     fs.writeFileSync(path.join(root, "crlf.ts"), "const x = 1;\r\nconst y = 2;\r\n");
     await page.locator('button[title="刷新文件树"]').click();
